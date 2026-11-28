@@ -168,7 +168,7 @@ impl App {
         self.categories = self.db.active_categories()?;
         self.entry_count = self.db.entry_count()?;
         let today = self.today();
-        let from = today - chrono::Duration::days(29);
+        let from = self.db.first_entry_date()?.unwrap_or(today);
         self.day_scores = self
             .db
             .day_scores(from, today, self.config.daily_target_hours)?;
@@ -729,5 +729,25 @@ mod tests {
             "score {}",
             app.today_score
         );
+    }
+
+    #[test]
+    fn refresh_loads_full_first_entry_history() {
+        let mut app = test_app("history");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Long run").unwrap();
+        let today = app.today();
+        for days_ago in 0..45 {
+            app.db
+                .insert_entry(today - chrono::Duration::days(days_ago), title, 3.0, None)
+                .unwrap();
+        }
+        app.refresh().unwrap();
+        assert_eq!(app.day_scores.len(), 45);
+        let st = crate::scoring::streak(&app.day_scores, today, app.config.streak_threshold);
+        assert_eq!(st.current, 45);
+        assert_eq!(st.best, 45);
+        let avg = crate::scoring::all_time_avg(&app.day_scores, today, false);
+        assert!((avg - 75.0).abs() < 1e-9, "avg {avg}");
     }
 }
