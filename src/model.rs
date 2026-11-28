@@ -114,7 +114,6 @@ pub struct TitleWithStats {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)] // M4/M5.
 pub struct CategoryHours {
     pub category: Category,
     pub hours: f64,

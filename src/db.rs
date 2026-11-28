@@ -526,7 +526,6 @@ impl Db {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    #[allow(dead_code)] // M4/M5.
     pub fn hours_per_category(&self, from: NaiveDate, to: NaiveDate) -> Result<Vec<CategoryHours>> {
         if from > to {
             return Ok(Vec::new());
@@ -566,6 +565,29 @@ impl Db {
             },
         )?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn counts_per_date(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<std::collections::HashMap<NaiveDate, usize>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT date, COUNT(*) FROM entries WHERE date >= ?1 AND date <= ?2 GROUP BY date",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                from.format("%Y-%m-%d").to_string(),
+                to.format("%Y-%m-%d").to_string()
+            ],
+            |r| {
+                Ok((
+                    parse_date(&r.get::<_, String>(0)?)?,
+                    r.get::<_, i64>(1)?.max(0) as usize,
+                ))
+            },
+        )?;
+        Ok(rows.collect::<std::result::Result<std::collections::HashMap<_, _>, _>>()?)
     }
 
     pub fn day_scores(
@@ -633,7 +655,6 @@ impl Db {
             .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))?)
     }
 
-    #[allow(dead_code)] // M4/M5.
     pub fn first_entry_date(&self) -> Result<Option<NaiveDate>> {
         Ok(self
             .conn
@@ -1026,5 +1047,20 @@ mod tests {
             )
             .unwrap();
         assert_eq!(raw, SCHEMA_VERSION.to_string());
+    }
+
+    #[test]
+    fn counts_per_date_groups_range() {
+        let db = db();
+        let cat = db.categories().unwrap()[0].id;
+        let t = db.ensure_title(cat, "Counts").unwrap();
+        db.insert_entry(d(2026, 11, 18), t, 1.0, None).unwrap();
+        db.insert_entry(d(2026, 11, 18), t, 1.0, None).unwrap();
+        db.insert_entry(d(2026, 11, 20), t, 1.0, None).unwrap();
+        let counts = db
+            .counts_per_date(d(2026, 11, 18), d(2026, 11, 19))
+            .unwrap();
+        assert_eq!(counts.get(&d(2026, 11, 18)), Some(&2));
+        assert_eq!(counts.get(&d(2026, 11, 20)), None);
     }
 }

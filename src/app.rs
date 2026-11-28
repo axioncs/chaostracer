@@ -9,10 +9,47 @@ use rand::Rng;
 use crate::config::Config;
 use crate::db::Db;
 use crate::mascot::{self, default_dialogues, DialoguePicker, MascotAnim, Mood, Vars};
-use crate::model::{Category, DayScore, Entry};
+use crate::model::{Category, CategoryHours, DayScore, Entry};
 use crate::theme::{self, Palette};
 use crate::ui::widgets::{BubbleState, Confetti, Toast, Undo};
 use crate::ui::{self, Screen};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatsRange {
+    Days7,
+    Days30,
+    Days90,
+}
+
+impl StatsRange {
+    pub const ALL: [Self; 3] = [Self::Days7, Self::Days30, Self::Days90];
+
+    pub fn days(self) -> u32 {
+        match self {
+            Self::Days7 => 7,
+            Self::Days30 => 30,
+            Self::Days90 => 90,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Days7 => "7 days",
+            Self::Days30 => "30 days",
+            Self::Days90 => "90 days",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StatsCache {
+    pub range: StatsRange,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub scores: Vec<DayScore>,
+    pub counts: HashMap<NaiveDate, usize>,
+    pub hours: Vec<CategoryHours>,
+}
 
 #[derive(Debug, Clone)]
 pub struct QuickAdd {
@@ -111,6 +148,9 @@ pub struct App {
     pub confetti: Confetti,
     pub confetti_pending: bool,
     pub sprites: Sprites,
+    pub stats_range: StatsRange,
+    pub stats_cache: Option<StatsCache>,
+    pub day_detail: Option<NaiveDate>,
     slide_ins: HashMap<i64, Instant>,
     last_mood_check: Instant,
     last_bubble: Instant,
@@ -151,6 +191,9 @@ impl App {
             confetti: Confetti::default(),
             confetti_pending: false,
             sprites: Sprites::new(),
+            stats_range: StatsRange::Days30,
+            stats_cache: None,
+            day_detail: None,
             slide_ins: HashMap::new(),
             last_mood_check: Instant::now(),
             last_bubble: Instant::now(),
@@ -165,6 +208,7 @@ impl App {
     }
 
     pub fn refresh(&mut self) -> anyhow::Result<()> {
+        self.stats_cache = None;
         self.categories = self.db.active_categories()?;
         self.entry_count = self.db.entry_count()?;
         let today = self.today();
@@ -179,6 +223,33 @@ impl App {
             .map(|d| d.score)
             .unwrap_or(0.0);
         Ok(())
+    }
+
+    pub fn ensure_stats(&mut self) {
+        let to = self.today();
+        let range = self.stats_range;
+        if self
+            .stats_cache
+            .as_ref()
+            .is_some_and(|c| c.range == range && c.to == to)
+        {
+            return;
+        }
+        let from = to - chrono::Duration::days(i64::from(range.days()) - 1);
+        let scores = self
+            .db
+            .day_scores(from, to, self.config.daily_target_hours)
+            .unwrap_or_default();
+        let counts = self.db.counts_per_date(from, to).unwrap_or_default();
+        let hours = self.db.hours_per_category(from, to).unwrap_or_default();
+        self.stats_cache = Some(StatsCache {
+            range,
+            from,
+            to,
+            scores,
+            counts,
+            hours,
+        });
     }
 
     pub fn today(&self) -> NaiveDate {
@@ -767,5 +838,16 @@ mod tests {
         let mut other = test_app("idle-screen");
         other.screen = Screen::Settings;
         assert!(!other.wants_idle_animation(true));
+    }
+
+    #[test]
+    fn stats_cache_invalidated_on_write() {
+        let mut app = test_app("cache");
+        app.ensure_stats();
+        assert!(app.stats_cache.is_some());
+        app.quick_add.title = "Cached".into();
+        app.quick_add.hours = 1.0;
+        assert!(app.submit_quick_add());
+        assert!(app.stats_cache.is_none());
     }
 }

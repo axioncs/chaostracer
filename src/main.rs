@@ -9,7 +9,8 @@ mod ui;
 
 use std::path::PathBuf;
 
-use chrono::Local;
+use chrono::{Duration, Local, NaiveDate};
+use rand::Rng;
 
 fn demo_path() -> Option<PathBuf> {
     if std::env::args().skip(1).any(|a| a == "--demo") {
@@ -27,6 +28,58 @@ fn demo_path() -> Option<PathBuf> {
     }
 }
 
+fn demo_data_path() -> Option<PathBuf> {
+    if std::env::args().skip(1).any(|a| a == "--demo-data") {
+        Some(
+            std::env::var("CHAOSTRACER_DB")
+                .ok()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::env::temp_dir().join(format!(
+                        "chaostracer-demo-data-{}.sqlite",
+                        std::process::id()
+                    ))
+                }),
+        )
+    } else {
+        None
+    }
+}
+
+fn seed_demo_data(db: &db::Db, days: usize, end: NaiveDate) -> anyhow::Result<usize> {
+    let mut rng = rand::rng();
+    let cats = db.active_categories()?;
+    if cats.is_empty() {
+        return Ok(0);
+    }
+    let titles: Vec<(i64, f64)> = cats
+        .iter()
+        .map(|c| {
+            Ok((
+                db.ensure_title(c.id, &format!("Sample {}", c.name))?,
+                c.weight,
+            ))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    let mut count = 0;
+    for day in 0..days {
+        let date = end - Duration::days(day as i64);
+        if rng.random_bool(0.15) {
+            continue;
+        }
+        let entries = rng.random_range(1..=3);
+        for _ in 0..entries {
+            let (title_id, weight) = titles[rng.random_range(0..titles.len())];
+            let boost = if weight >= 0.8 { 1.0 } else { 0.6 };
+            let hours = (rng.random_range(0.25_f64..3.5) * boost * 4.0).round() / 4.0;
+            let hours = hours.clamp(0.25, 6.0);
+            db.insert_entry(date, title_id, hours, None)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -36,9 +89,20 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     let demo = demo_path();
-    let db_path = demo.clone().unwrap_or(db::default_db_path()?);
+    let demo_data = demo_data_path();
+    let db_path = demo
+        .clone()
+        .or(demo_data.clone())
+        .unwrap_or(db::default_db_path()?);
     let db = db::Db::open(&db_path)?;
     tracing::info!(?db_path, "database ready");
+
+    if let Some(path) = &demo_data {
+        if db.entry_count()? == 0 {
+            let n = seed_demo_data(&db, 120, Local::now().date_naive())?;
+            println!("seeded {n} demo entries into {}", path.display());
+        }
+    }
 
     if demo.is_some() {
         let cats = db.active_categories()?;
@@ -112,5 +176,22 @@ impl eframe::App for StartupApp {
         if let Some(app) = self.state.as_mut() {
             app.update(ctx, frame);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_data_seeds_four_months() {
+        let db = db::Db::open_in_memory().unwrap();
+        let end = Local::now().date_naive();
+        let n = seed_demo_data(&db, 120, end).unwrap();
+        assert!(n > 100, "seeded {n}");
+        assert_eq!(db.entry_count().unwrap(), n as i64);
+        let first = db.first_entry_date().unwrap().unwrap();
+        assert!((end - first).num_days() >= 100);
+        assert!((end - first).num_days() <= 119);
     }
 }

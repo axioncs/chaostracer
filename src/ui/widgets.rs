@@ -1,4 +1,7 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
+
+use chrono::NaiveDate;
 
 use egui::{
     Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2,
@@ -386,6 +389,244 @@ impl Confetti {
                 color,
             );
         }
+    }
+}
+
+fn arc(center: egui::Pos2, radius: f32, from: f32, to: f32, steps: usize) -> Vec<egui::Pos2> {
+    (0..=steps)
+        .map(|i| {
+            let a = from + (to - from) * (i as f32 / steps as f32);
+            center + Vec2::new(a.cos() * radius, a.sin() * radius)
+        })
+        .collect()
+}
+
+pub fn bar_chart(
+    ui: &mut Ui,
+    days: &[NaiveDate],
+    scores: &[crate::model::DayScore],
+    counts: &HashMap<NaiveDate, usize>,
+    threshold: f64,
+    palette: &Palette,
+    selected: &mut Option<NaiveDate>,
+) {
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 200.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(12), palette.bg);
+    let map: HashMap<NaiveDate, f64> = scores.iter().map(|d| (d.date, d.score)).collect();
+    let n = days.len();
+    if n == 0 {
+        return;
+    }
+    let slot = rect.width() / n as f32;
+    let mut hover: Option<String> = None;
+    let baseline = rect.bottom() - 14.0;
+    let usable = rect.height() - 34.0;
+    for (i, date) in days.iter().enumerate().take(n) {
+        let date = *date;
+        let score = map.get(&date).copied().unwrap_or(0.0);
+        let h = ((score / 100.0).max(0.0) as f32) * usable;
+        let bar = Rect::from_min_max(
+            egui::pos2(rect.left() + i as f32 * slot + 1.0, baseline - h),
+            egui::pos2(rect.left() + (i as f32 + 1.0) * slot - 1.0, baseline),
+        );
+        let resp = ui.interact(bar, Id::new(("bar", date)), egui::Sense::click());
+        painter.rect_filled(
+            bar,
+            CornerRadius::same(2),
+            if resp.hovered() {
+                crate::theme::brighten(palette.score_color(score), 0.15)
+            } else {
+                palette.score_color(score)
+            },
+        );
+        if resp.clicked() {
+            *selected = Some(date);
+        }
+        if resp.hovered() {
+            let count = counts.get(&date).copied().unwrap_or(0);
+            hover = Some(format!(
+                "{}  {:.0}  ·  {} entries",
+                date.format("%b %-d"),
+                score,
+                count
+            ));
+        }
+    }
+    if let Some(text) = hover {
+        let font = egui::FontId::new(12.0, egui::FontFamily::Proportional);
+        let width = painter
+            .text(
+                egui::Pos2::ZERO,
+                egui::Align2::LEFT_TOP,
+                &text,
+                font.clone(),
+                palette.text,
+            )
+            .width();
+        let pos = ui.input(|i| i.pointer.hover_pos().unwrap_or(rect.center()));
+        let tip = Rect::from_min_size(pos + Vec2::new(10.0, 10.0), Vec2::new(width + 16.0, 24.0));
+        painter.rect_filled(tip, CornerRadius::same(6), palette.surface_hover);
+        painter.rect_stroke(
+            tip,
+            CornerRadius::same(6),
+            Stroke::new(1.0_f32, palette.border),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            tip.left_top() + Vec2::new(8.0, 4.0),
+            egui::Align2::LEFT_TOP,
+            &text,
+            font,
+            palette.text,
+        );
+    }
+    let y = baseline - (threshold / 100.0).clamp(0.0, 1.0) as f32 * usable;
+    let mut x = rect.left();
+    while x < rect.right() {
+        let end = (x + 6.0).min(rect.right());
+        painter.line_segment(
+            [egui::pos2(x, y), egui::pos2(end, y)],
+            Stroke::new(1.0_f32, palette.text_dim),
+        );
+        x += 10.0;
+    }
+    painter.text(
+        rect.left_top() + Vec2::new(4.0, 2.0),
+        egui::Align2::LEFT_TOP,
+        format!("target {threshold:.0}"),
+        egui::FontId::new(11.0, egui::FontFamily::Proportional),
+        palette.text_dim,
+    );
+}
+
+pub fn heatmap(
+    ui: &mut Ui,
+    to: NaiveDate,
+    scores: &[crate::model::DayScore],
+    counts: &HashMap<NaiveDate, usize>,
+    palette: &Palette,
+    selected: &mut Option<NaiveDate>,
+) {
+    let weeks = 26;
+    let start = to - chrono::Duration::days(weeks * 7 - 1);
+    let map: HashMap<NaiveDate, f64> = scores.iter().map(|d| (d.date, d.score)).collect();
+    let cell = 13.0;
+    let gap = 3.0;
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new((weeks as f32) * (cell + gap), 7.0 * (cell + gap) + 20.0),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter();
+    let mut hover_text: Option<(NaiveDate, f64, usize, Rect)> = None;
+    for week in 0..weeks {
+        for day in 0..7 {
+            let date = start + chrono::Duration::days(week * 7 + day);
+            if date > to {
+                continue;
+            }
+            let r = Rect::from_min_size(
+                rect.left_top() + Vec2::new(week as f32 * (cell + gap), day as f32 * (cell + gap)),
+                Vec2::new(cell, cell),
+            );
+            let score = map.get(&date).copied();
+            let level = score
+                .map(|s| match s {
+                    s if s >= 90.0 => 4,
+                    s if s >= 60.0 => 3,
+                    s if s >= 30.0 => 2,
+                    _ => 1,
+                })
+                .unwrap_or(0);
+            let base = [
+                palette.surface,
+                palette.danger,
+                palette.warn,
+                palette.success,
+                palette.gold,
+            ][level];
+            let resp = ui.interact(r, Id::new(("heat", date)), egui::Sense::click());
+            painter.rect_filled(
+                r,
+                CornerRadius::same(3),
+                if resp.hovered() {
+                    crate::theme::brighten(base, 0.2)
+                } else {
+                    base
+                },
+            );
+            if resp.clicked() {
+                *selected = Some(date);
+            }
+            if resp.hovered() {
+                hover_text = Some((
+                    date,
+                    score.unwrap_or(0.0),
+                    counts.get(&date).copied().unwrap_or(0),
+                    r,
+                ));
+            }
+        }
+    }
+    painter.text(
+        rect.left_bottom() - Vec2::new(0.0, -4.0),
+        egui::Align2::LEFT_TOP,
+        format!("{} weeks", weeks),
+        egui::FontId::new(11.0, egui::FontFamily::Proportional),
+        palette.text_dim,
+    );
+    if let Some((date, score, count, r)) = hover_text {
+        let text = format!(
+            "{}  {:.0}  ·  {} entries",
+            date.format("%b %-d, %Y"),
+            score,
+            count
+        );
+        let tip = Rect::from_min_size(r.right_top() + Vec2::new(8.0, -6.0), Vec2::new(190.0, 24.0));
+        painter.rect_filled(tip, CornerRadius::same(6), palette.surface_hover);
+        painter.rect_stroke(
+            tip,
+            CornerRadius::same(6),
+            Stroke::new(1.0_f32, palette.border),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            tip.left_top() + Vec2::new(8.0, 4.0),
+            egui::Align2::LEFT_TOP,
+            &text,
+            egui::FontId::new(12.0, egui::FontFamily::Proportional),
+            palette.text,
+        );
+    }
+}
+
+pub fn donut(ui: &mut Ui, hours: &[crate::model::CategoryHours], palette: &Palette) {
+    let size = 170.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(size, size), egui::Sense::hover());
+    let painter = ui.painter();
+    let center = rect.center();
+    let radius = size * 0.42;
+    let total: f64 = hours.iter().map(|h| h.hours).sum();
+    if total <= 0.0 {
+        painter.circle_stroke(center, radius, Stroke::new(22.0_f32, palette.surface));
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            "no hours",
+            egui::FontId::new(12.0, egui::FontFamily::Proportional),
+            palette.text_dim,
+        );
+        return;
+    }
+    let mut angle = -std::f32::consts::FRAC_PI_2;
+    for h in hours {
+        let sweep = (h.hours / total * std::f32::consts::TAU as f64) as f32;
+        painter.add(egui::Shape::line(
+            arc(center, radius, angle, angle + sweep, 32),
+            Stroke::new(22.0_f32, crate::theme::hex(&h.category.color)),
+        ));
+        angle += sweep;
     }
 }
 

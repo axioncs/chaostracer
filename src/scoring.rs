@@ -69,7 +69,6 @@ pub fn rolling_avg(scores: &[DayScore], end: NaiveDate, n: u32, skip_empty: bool
     mean_over(&by_date(scores), from, end, skip_empty)
 }
 
-#[allow(dead_code)] // M4/M5.
 pub fn all_time_avg(scores: &[DayScore], today: NaiveDate, skip_empty: bool) -> f64 {
     match first_date(scores) {
         Some(first) if first <= today => mean_over(&by_date(scores), first, today, skip_empty),
@@ -77,7 +76,6 @@ pub fn all_time_avg(scores: &[DayScore], today: NaiveDate, skip_empty: bool) -> 
     }
 }
 
-#[allow(dead_code)] // M4/M5.
 pub fn ema(scores: &[DayScore], today: NaiveDate, alpha: f64, skip_empty: bool) -> f64 {
     let alpha = alpha.clamp(0.0, 1.0);
     let map = by_date(scores);
@@ -146,7 +144,6 @@ pub fn streak(scores: &[DayScore], today: NaiveDate, threshold: f64) -> Streak {
     }
 }
 
-#[allow(dead_code)] // M4/M5.
 pub fn best_day(scores: &[DayScore]) -> Option<DayScore> {
     scores.iter().copied().reduce(|a, b| {
         if b.score > a.score || (b.score == a.score && b.date < a.date) {
@@ -157,7 +154,6 @@ pub fn best_day(scores: &[DayScore]) -> Option<DayScore> {
     })
 }
 
-#[allow(dead_code)] // M4/M5.
 pub fn worst_day(scores: &[DayScore]) -> Option<DayScore> {
     scores.iter().copied().reduce(|a, b| {
         if b.score < a.score || (b.score == a.score && b.date < a.date) {
@@ -168,7 +164,6 @@ pub fn worst_day(scores: &[DayScore]) -> Option<DayScore> {
     })
 }
 
-#[allow(dead_code)] // M4/M5.
 pub fn best_weekday(scores: &[DayScore]) -> Option<(Weekday, f64)> {
     let mut acc: HashMap<Weekday, (f64, u32)> = HashMap::new();
     for d in scores {
