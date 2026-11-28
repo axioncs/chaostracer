@@ -481,9 +481,6 @@ impl App {
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
         self.anim.tick(dt);
         self.confetti.tick(dt);
-        if self.anim.is_animating() || !self.confetti.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(16));
-        }
         if self.last_mood_check.elapsed() >= Duration::from_secs(60) {
             self.last_mood_check = Instant::now();
             self.recompute_mood(false);
@@ -503,9 +500,17 @@ impl App {
             self.bubble = None;
             self.last_bubble = Instant::now();
         }
-        if self.bubble.as_ref().is_some_and(|b| !b.skipped) {
-            ctx.request_repaint_after(Duration::from_millis(25));
-        }
+        let focused = ctx.input(|i| i.focused);
+        let cadence = if self.wants_idle_animation(focused) {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_secs(1)
+        };
+        ctx.request_repaint_after(cadence);
+    }
+
+    fn wants_idle_animation(&self, focused: bool) -> bool {
+        self.screen == Screen::Today && self.config.mascot_enabled && focused
     }
 
     fn sidebar(&mut self, ctx: &egui::Context) {
@@ -749,5 +754,18 @@ mod tests {
         assert_eq!(st.best, 45);
         let avg = crate::scoring::all_time_avg(&app.day_scores, today, false);
         assert!((avg - 75.0).abs() < 1e-9, "avg {avg}");
+    }
+
+    #[test]
+    fn idle_repaint_policy() {
+        let app = test_app("idle");
+        assert!(app.wants_idle_animation(true));
+        assert!(!app.wants_idle_animation(false));
+        let mut off = test_app("idle-off");
+        off.config.mascot_enabled = false;
+        assert!(!off.wants_idle_animation(true));
+        let mut other = test_app("idle-screen");
+        other.screen = Screen::Settings;
+        assert!(!other.wants_idle_animation(true));
     }
 }

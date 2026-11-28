@@ -323,10 +323,6 @@ impl MascotAnim {
             1.0 - (self.blink * std::f32::consts::PI).sin() * 0.14
         }
     }
-
-    pub fn is_animating(&self) -> bool {
-        self.squash < 1.0 || self.shake < 1.0 || self.fade < 1.0 || self.blink < 1.0
-    }
 }
 
 #[cfg(test)]
@@ -511,7 +507,6 @@ lines = ["low"]
         a.tick(0.2);
         assert!(a.squash >= 1.0);
         assert!((a.scale().1 - 1.0).abs() <= 0.016);
-        assert!(!a.is_animating());
     }
 
     #[test]
