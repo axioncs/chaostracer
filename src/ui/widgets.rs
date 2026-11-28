@@ -32,6 +32,7 @@ impl Toast {
 
     pub fn with_undo(mut self, undo: Undo) -> Self {
         self.undo = Some(undo);
+        self.duration = Duration::from_secs(6);
         self
     }
 }
@@ -385,5 +386,29 @@ impl Confetti {
                 color,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Entry;
+    use chrono::NaiveDate;
+
+    #[test]
+    fn undo_toasts_last_longer() {
+        let plain = Toast::new("plain");
+        assert_eq!(plain.duration, Duration::from_secs(3));
+        let entry = Entry {
+            id: 1,
+            date: NaiveDate::from_ymd_opt(2026, 11, 28).unwrap(),
+            title_id: 1,
+            hours: 1.0,
+            note: None,
+            created_at: String::new(),
+        };
+        let undo = Toast::new("deleted").with_undo(Undo::RestoreEntry(entry));
+        assert_eq!(undo.duration, Duration::from_secs(6));
+        assert!(undo.undo.is_some());
     }
 }
