@@ -128,9 +128,7 @@ fn quick_add(app: &mut App, ui: &mut Ui) {
                 "type to search or enter a new title",
                 &pal,
             );
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let focused = resp.has_focus();
-            if focused && enter {
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 app.submit_quick_add();
             }
         });
