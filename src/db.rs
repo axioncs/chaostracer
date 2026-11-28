@@ -1,0 +1,1014 @@
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use chrono::NaiveDate;
+use rusqlite::{params, Connection, OptionalExtension, Row};
+
+use crate::model::{
+    Category, CategoryHours, DayScore, Entry, EntryRow, Title, TitleStatus, TitleWithStats,
+};
+
+pub const SCHEMA_VERSION: i64 = 1;
+
+const MIGRATIONS: &[&str] = &[r#"
+    CREATE TABLE categories (
+      id            INTEGER PRIMARY KEY,
+      name          TEXT NOT NULL UNIQUE,
+      weight        REAL NOT NULL DEFAULT 1.0 CHECK (weight >= 0.0 AND weight <= 2.0),
+      daily_cap_h   REAL,
+      color         TEXT NOT NULL,
+      icon          TEXT NOT NULL DEFAULT '•',
+      archived      INTEGER NOT NULL DEFAULT 0,
+      sort_order    INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE titles (
+      id            INTEGER PRIMARY KEY,
+      category_id   INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+      name          TEXT NOT NULL,
+      status        TEXT NOT NULL DEFAULT 'ongoing'
+      CHECK (status IN ('ongoing', 'finished', 'dropped')),
+      UNIQUE(category_id, name)
+    );
+
+    CREATE TABLE entries (
+      id            INTEGER PRIMARY KEY,
+      date          TEXT NOT NULL,
+      title_id      INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+      hours         REAL NOT NULL CHECK (hours > 0 AND hours <= 24),
+      note          TEXT,
+      created_at    TEXT NOT NULL
+    );
+    CREATE INDEX idx_entries_date ON entries(date);
+
+    "#];
+
+const SEED_CATEGORIES: &[(&str, f64, Option<f64>, &str, &str)] = &[
+    ("Study", 1.0, None, "#A78BFA", "▤"),
+    ("Book", 0.9, None, "#4ADE80", "▥"),
+    ("Series/Movie", 0.4, None, "#F472B6", "▷"),
+    ("Game", 0.3, None, "#FBBF24", "▣"),
+];
+
+pub const DEFAULT_DAILY_TARGET: f64 = 4.0;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error("hours must be in (0, 24], got {0}")]
+    InvalidHours(f64),
+    #[error("name must not be empty")]
+    EmptyName,
+}
+
+fn check_hours(hours: f64) -> Result<()> {
+    if hours.is_finite() && hours > 0.0 && hours <= 24.0 {
+        Ok(())
+    } else {
+        Err(DbError::InvalidHours(hours).into())
+    }
+}
+
+fn check_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() {
+        Err(DbError::EmptyName.into())
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn parse_date(s: &str) -> rusqlite::Result<NaiveDate> {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        )
+    })
+}
+
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+pub struct Db {
+    conn: Connection,
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create data directory {}", parent.display()))?;
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("open database at {}", path.display()))?;
+        configure(&conn)?;
+        let mut db = Self { conn };
+        db.migrate()?;
+        db.seed()?;
+        Ok(db)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        configure(&conn)?;
+        let mut db = Self { conn };
+        db.migrate()?;
+        db.seed()?;
+        Ok(db)
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn schema_version(&self) -> Result<i64> {
+        let v: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match v {
+            Some(s) => Ok(s.parse().unwrap_or(0)),
+            None => Ok(0),
+        }
+    }
+
+    fn migrate(&mut self) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            )?;
+            stmt.execute([])?;
+        }
+        let current: i64 = tx
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+
+        if current > SCHEMA_VERSION {
+            anyhow::bail!(
+                "database schema version {current} is newer than this build supports ({SCHEMA_VERSION})"
+            );
+        }
+        for step in current..SCHEMA_VERSION {
+            let sql = MIGRATIONS
+                .get(step as usize)
+                .with_context(|| format!("no migration step for version {step}"))?;
+            tx.execute_batch(sql)
+                .with_context(|| format!("migration {step} -> {}", step + 1))?;
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![(step + 1).to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn seed(&mut self) -> Result<()> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))?;
+        if count > 0 {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        for (i, (name, weight, cap, color, icon)) in SEED_CATEGORIES.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO categories (name, weight, daily_cap_h, color, icon, archived, sort_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+                params![name, weight, cap, color, icon, i as i64],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('daily_target', ?1)
+             ON CONFLICT(key) DO NOTHING",
+            params![DEFAULT_DAILY_TARGET.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn categories(&self) -> Result<Vec<Category>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, weight, daily_cap_h, color, icon, archived, sort_order
+             FROM categories ORDER BY archived, sort_order, name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], row_category)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn active_categories(&self) -> Result<Vec<Category>> {
+        Ok(self
+            .categories()?
+            .into_iter()
+            .filter(|c| !c.archived)
+            .collect())
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn category(&self, id: i64) -> Result<Option<Category>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, name, weight, daily_cap_h, color, icon, archived, sort_order
+                 FROM categories WHERE id = ?1",
+                [id],
+                row_category,
+            )
+            .optional()?)
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn insert_category(&self, c: Category) -> Result<i64> {
+        check_name(&c.name)?;
+        self.conn.execute(
+            "INSERT INTO categories (name, weight, daily_cap_h, color, icon, archived, sort_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                c.name,
+                c.weight,
+                c.daily_cap_h,
+                c.color,
+                c.icon,
+                c.archived as i64,
+                c.sort_order
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn update_category(&self, c: &Category) -> Result<()> {
+        check_name(&c.name)?;
+        let n = self.conn.execute(
+            "UPDATE categories SET name = ?2, weight = ?3, daily_cap_h = ?4, color = ?5,
+             icon = ?6, archived = ?7, sort_order = ?8 WHERE id = ?1",
+            params![
+                c.id,
+                c.name,
+                c.weight,
+                c.daily_cap_h,
+                c.color,
+                c.icon,
+                c.archived as i64,
+                c.sort_order
+            ],
+        )?;
+        ensure_rowcount(n, "update category")
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn delete_category(&self, id: i64) -> Result<()> {
+        let n = self
+            .conn
+            .execute("DELETE FROM categories WHERE id = ?1", [id])?;
+        ensure_rowcount(n, "delete category")
+    }
+
+    pub fn titles(&self, category_id: i64) -> Result<Vec<Title>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, category_id, name, status FROM titles
+             WHERE category_id = ?1 ORDER BY name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([category_id], row_title)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn title(&self, id: i64) -> Result<Option<Title>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, category_id, name, status FROM titles WHERE id = ?1",
+                [id],
+                row_title,
+            )
+            .optional()?)
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn titles_with_stats(&self, category_id: i64) -> Result<Vec<TitleWithStats>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, t.category_id, t.name, t.status,
+                    COALESCE(SUM(e.hours), 0) AS total_hours,
+                    MAX(e.date) AS last_logged,
+                    COUNT(e.id) AS entry_count
+             FROM titles t
+             LEFT JOIN entries e ON e.title_id = t.id
+             WHERE t.category_id = ?1
+             GROUP BY t.id
+             ORDER BY last_logged DESC, total_hours DESC, t.name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([category_id], |r| {
+            let total_hours: f64 = r.get(4)?;
+            let last_logged: Option<String> = r.get(5)?;
+            let entry_count: i64 = r.get(6)?;
+            Ok(TitleWithStats {
+                title: Title {
+                    id: r.get(0)?,
+                    category_id: r.get(1)?,
+                    name: r.get(2)?,
+                    status: TitleStatus::from_str(&r.get::<_, String>(3)?),
+                },
+                total_hours,
+                last_logged: last_logged.as_deref().map(parse_date).transpose()?,
+                entry_count: entry_count.max(0) as u32,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn ensure_title(&self, category_id: i64, name: &str) -> Result<i64> {
+        check_name(name)?;
+        let name = name.trim();
+        if let Some(id) = self
+            .conn
+            .query_row(
+                "SELECT id FROM titles WHERE category_id = ?1 AND name = ?2 COLLATE NOCASE",
+                params![category_id, name],
+                |r| r.get(0),
+            )
+            .optional()?
+        {
+            return Ok(id);
+        }
+        self.conn.execute(
+            "INSERT INTO titles (category_id, name, status) VALUES (?1, ?2, 'ongoing')",
+            params![category_id, name],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn rename_title(&self, id: i64, name: &str) -> Result<()> {
+        check_name(name)?;
+        let n = self.conn.execute(
+            "UPDATE titles SET name = ?2 WHERE id = ?1",
+            params![id, name.trim()],
+        )?;
+        ensure_rowcount(n, "rename title")
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn set_title_status(&self, id: i64, status: TitleStatus) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE titles SET status = ?2 WHERE id = ?1",
+            params![id, status.as_str()],
+        )?;
+        ensure_rowcount(n, "set title status")
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn merge_titles(&self, from: i64, to: i64) -> Result<()> {
+        if from == to {
+            anyhow::bail!("cannot merge a title into itself");
+        }
+        // Rolls back on error.
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE entries SET title_id = ?2 WHERE title_id = ?1",
+            params![from, to],
+        )?;
+        tx.execute("DELETE FROM titles WHERE id = ?1", [from])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn delete_title(&self, id: i64) -> Result<()> {
+        let n = self
+            .conn
+            .execute("DELETE FROM titles WHERE id = ?1", [id])?;
+        ensure_rowcount(n, "delete title")
+    }
+
+    pub fn insert_entry(
+        &self,
+        date: NaiveDate,
+        title_id: i64,
+        hours: f64,
+        note: Option<&str>,
+    ) -> Result<i64> {
+        check_hours(hours)?;
+        if self.title(title_id)?.is_none() {
+            anyhow::bail!("title {title_id} does not exist");
+        }
+        self.conn.execute(
+            "INSERT INTO entries (date, title_id, hours, note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                date.format("%Y-%m-%d").to_string(),
+                title_id,
+                hours,
+                note,
+                now_rfc3339()
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn restore_entry(&self, e: &Entry) -> Result<()> {
+        check_hours(e.hours)?;
+        if self.title(e.title_id)?.is_none() {
+            anyhow::bail!(
+                "title {} no longer exists; cannot restore entry",
+                e.title_id
+            );
+        }
+        self.conn.execute(
+            "INSERT INTO entries (id, date, title_id, hours, note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                e.id,
+                e.date.format("%Y-%m-%d").to_string(),
+                e.title_id,
+                e.hours,
+                e.note,
+                e.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_entry(&self, e: &Entry) -> Result<()> {
+        check_hours(e.hours)?;
+        let n = self.conn.execute(
+            "UPDATE entries SET date = ?2, title_id = ?3, hours = ?4, note = ?5 WHERE id = ?1",
+            params![
+                e.id,
+                e.date.format("%Y-%m-%d").to_string(),
+                e.title_id,
+                e.hours,
+                e.note
+            ],
+        )?;
+        ensure_rowcount(n, "update entry")
+    }
+
+    pub fn delete_entry(&self, id: i64) -> Result<()> {
+        let n = self
+            .conn
+            .execute("DELETE FROM entries WHERE id = ?1", [id])?;
+        ensure_rowcount(n, "delete entry")
+    }
+
+    pub fn entry(&self, id: i64) -> Result<Option<Entry>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, date, title_id, hours, note, created_at FROM entries WHERE id = ?1",
+                [id],
+                row_entry,
+            )
+            .optional()?)
+    }
+
+    pub fn entries_for_date(&self, date: NaiveDate) -> Result<Vec<Entry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, date, title_id, hours, note, created_at FROM entries
+             WHERE date = ?1 ORDER BY created_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([date.format("%Y-%m-%d").to_string()], row_entry)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn entries_in_range(&self, from: NaiveDate, to: NaiveDate) -> Result<Vec<EntryRow>> {
+        if from > to {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT e.id, e.date, e.hours, e.note, e.created_at,
+                    t.id, t.name, t.status,
+                    c.id, c.name, c.color, c.icon, c.weight, c.daily_cap_h
+             FROM entries e
+             JOIN titles t    ON t.id = e.title_id
+             JOIN categories c ON c.id = t.category_id
+             WHERE e.date >= ?1 AND e.date <= ?2
+             ORDER BY e.date, e.created_at",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                from.format("%Y-%m-%d").to_string(),
+                to.format("%Y-%m-%d").to_string()
+            ],
+            row_entry_row,
+        )?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn hours_per_category(&self, from: NaiveDate, to: NaiveDate) -> Result<Vec<CategoryHours>> {
+        if from > to {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.name, c.weight, c.daily_cap_h, c.color, c.icon, c.archived,
+                    c.sort_order, COALESCE(SUM(e.hours), 0) AS hours
+             FROM categories c
+             LEFT JOIN titles t  ON t.category_id = c.id
+             LEFT JOIN entries e ON e.title_id = t.id
+                              AND e.date >= ?1 AND e.date <= ?2
+             WHERE c.archived = 0
+             GROUP BY c.id
+             HAVING hours > 0
+             ORDER BY hours DESC, c.sort_order",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                from.format("%Y-%m-%d").to_string(),
+                to.format("%Y-%m-%d").to_string()
+            ],
+            |r| {
+                let hours: f64 = r.get(8)?;
+                Ok(CategoryHours {
+                    category: Category {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        weight: r.get(2)?,
+                        daily_cap_h: r.get(3)?,
+                        color: r.get(4)?,
+                        icon: r.get(5)?,
+                        archived: r.get::<_, i64>(6)? != 0,
+                        sort_order: r.get(7)?,
+                    },
+                    hours,
+                })
+            },
+        )?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn day_scores(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+        daily_target: f64,
+    ) -> Result<Vec<DayScore>> {
+        if from > to {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT e.date, c.id, c.weight, c.daily_cap_h, SUM(e.hours) AS hours
+             FROM entries e
+             JOIN titles t     ON t.id = e.title_id
+             JOIN categories c ON c.id = t.category_id
+             WHERE e.date >= ?1 AND e.date <= ?2
+             GROUP BY e.date, c.id",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                from.format("%Y-%m-%d").to_string(),
+                to.format("%Y-%m-%d").to_string()
+            ],
+            |r| {
+                Ok((
+                    parse_date(&r.get::<_, String>(0)?)?,
+                    crate::scoring::CategoryUsage {
+                        hours: r.get(4)?,
+                        weight: r.get(2)?,
+                        cap_h: r.get(3)?,
+                    },
+                ))
+            },
+        )?;
+
+        let mut by_day: std::collections::BTreeMap<NaiveDate, Vec<crate::scoring::CategoryUsage>> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            let (date, usage) = row?;
+            by_day.entry(date).or_default().push(usage);
+        }
+
+        Ok(by_day
+            .into_iter()
+            .map(|(date, usages)| DayScore {
+                date,
+                score: crate::scoring::day_score(&usages, daily_target),
+            })
+            .collect())
+    }
+
+    pub fn hours_on(&self, date: NaiveDate) -> Result<f64> {
+        let total: f64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(hours), 0) FROM entries WHERE date = ?1",
+            [date.format("%Y-%m-%d").to_string()],
+            |r| r.get(0),
+        )?;
+        Ok(total)
+    }
+
+    pub fn entry_count(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))?)
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn first_entry_date(&self) -> Result<Option<NaiveDate>> {
+        Ok(self
+            .conn
+            .query_row("SELECT MIN(date) FROM entries", [], |r| {
+                r.get::<_, Option<String>>(0)
+            })?
+            .as_deref()
+            .map(parse_date)
+            .transpose()?)
+    }
+}
+
+fn configure(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(())
+}
+
+fn ensure_rowcount(n: usize, what: &str) -> Result<()> {
+    if n == 0 {
+        anyhow::bail!("{what} affected no rows");
+    }
+    Ok(())
+}
+
+fn row_category(r: &Row<'_>) -> rusqlite::Result<Category> {
+    Ok(Category {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        weight: r.get(2)?,
+        daily_cap_h: r.get(3)?,
+        color: r.get(4)?,
+        icon: r.get(5)?,
+        archived: r.get::<_, i64>(6)? != 0,
+        sort_order: r.get(7)?,
+    })
+}
+
+fn row_title(r: &Row<'_>) -> rusqlite::Result<Title> {
+    Ok(Title {
+        id: r.get(0)?,
+        category_id: r.get(1)?,
+        name: r.get(2)?,
+        status: TitleStatus::from_str(&r.get::<_, String>(3)?),
+    })
+}
+
+fn row_entry(r: &Row<'_>) -> rusqlite::Result<Entry> {
+    Ok(Entry {
+        id: r.get(0)?,
+        date: parse_date(&r.get::<_, String>(1)?)?,
+        title_id: r.get(2)?,
+        hours: r.get(3)?,
+        note: r.get(4)?,
+        created_at: r.get(5)?,
+    })
+}
+
+fn row_entry_row(r: &Row<'_>) -> rusqlite::Result<EntryRow> {
+    Ok(EntryRow {
+        id: r.get(0)?,
+        date: parse_date(&r.get::<_, String>(1)?)?,
+        hours: r.get(2)?,
+        note: r.get(3)?,
+        created_at: r.get(4)?,
+        title_id: r.get(5)?,
+        title_name: r.get(6)?,
+        title_status: TitleStatus::from_str(&r.get::<_, String>(7)?),
+        category_id: r.get(8)?,
+        category_name: r.get(9)?,
+        category_color: r.get(10)?,
+        category_icon: r.get(11)?,
+        category_weight: r.get(12)?,
+        category_cap_h: r.get(13)?,
+    })
+}
+
+pub fn default_db_path() -> Result<PathBuf> {
+    if let Ok(p) = std::env::var("CHAOSTRACER_DB") {
+        if !p.trim().is_empty() {
+            return Ok(PathBuf::from(p));
+        }
+    }
+    let dirs = directories::ProjectDirs::from("", "", "chaostracer")
+        .context("could not resolve platform data directory")?;
+    Ok(dirs.data_dir().join("chaostracer.sqlite"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> Db {
+        Db::open_in_memory().expect("in-memory db")
+    }
+
+    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    #[test]
+    fn migrations_run_to_current_version() {
+        let db = db();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let dir = std::env::temp_dir().join(format!("ct-mig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("t.sqlite");
+        assert_eq!(
+            Db::open(&path).unwrap().schema_version().unwrap(),
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            Db::open(&path).unwrap().schema_version().unwrap(),
+            SCHEMA_VERSION
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn seed_categories_created_once() {
+        let db = db();
+        let cats = db.categories().unwrap();
+        assert_eq!(cats.len(), SEED_CATEGORIES.len());
+        assert_eq!(cats[0].name, "Study");
+        assert!((cats[0].weight - 1.0).abs() < 1e-9);
+        assert!(cats.iter().all(|c| c.id > 0));
+    }
+
+    #[test]
+    fn category_crud() {
+        let db = db();
+        let id = db
+            .insert_category(Category {
+                name: "Lab".into(),
+                weight: 1.2,
+                daily_cap_h: Some(3.0),
+                color: "#123456".into(),
+                icon: "⚗".into(),
+                ..Category::default()
+            })
+            .unwrap();
+        let mut c = db.category(id).unwrap().unwrap();
+        assert_eq!(c.name, "Lab");
+        assert_eq!(c.daily_cap_h, Some(3.0));
+        c.weight = 0.5;
+        c.archived = true;
+        db.update_category(&c).unwrap();
+        assert!(db.category(id).unwrap().unwrap().archived);
+        db.delete_category(id).unwrap();
+        assert!(db.category(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn duplicate_category_name_rejected() {
+        let db = db();
+        assert!(db
+            .insert_category(Category {
+                name: "Study".into(),
+                ..Category::default()
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn empty_names_rejected() {
+        let db = db();
+        assert!(db
+            .insert_category(Category {
+                name: "   ".into(),
+                ..Category::default()
+            })
+            .is_err());
+        let id = db.categories().unwrap()[0].id;
+        assert!(db.ensure_title(id, "  ").is_err());
+    }
+
+    #[test]
+    fn title_crud_and_case_insensitive_dedup() {
+        let db = db();
+        let cat = db.categories().unwrap()[0].id;
+        let a = db.ensure_title(cat, "Algebra").unwrap();
+        let b = db.ensure_title(cat, "algebra").unwrap();
+        assert_eq!(a, b, "same title different case must dedupe");
+        let titles = db.titles(cat).unwrap();
+        assert_eq!(titles.len(), 1);
+        assert_eq!(titles[0].name, "Algebra");
+        db.rename_title(a, "Linear Algebra").unwrap();
+        assert_eq!(db.title(a).unwrap().unwrap().name, "Linear Algebra");
+        db.set_title_status(a, TitleStatus::Finished).unwrap();
+        assert_eq!(db.title(a).unwrap().unwrap().status, TitleStatus::Finished);
+    }
+
+    #[test]
+    fn same_name_different_category_is_allowed() {
+        let db = db();
+        let (a, b) = (
+            db.categories().unwrap()[0].id,
+            db.categories().unwrap()[1].id,
+        );
+        let ta = db.ensure_title(a, "Dune").unwrap();
+        let tb = db.ensure_title(b, "Dune").unwrap();
+        assert_ne!(ta, tb);
+    }
+
+    #[test]
+    fn entry_crud_and_validation() {
+        let db = db();
+        let cat = db.categories().unwrap()[0].id;
+        let t = db.ensure_title(cat, "X").unwrap();
+        let id = db
+            .insert_entry(d(2026, 11, 20), t, 1.5, Some("ch 1"))
+            .unwrap();
+        let e = db.entry(id).unwrap().unwrap();
+        assert_eq!(e.hours, 1.5);
+        assert_eq!(e.date, d(2026, 11, 20));
+        let mut e = e;
+        e.hours = 2.25;
+        e.note = None;
+        db.update_entry(&e).unwrap();
+        assert_eq!(db.entry(id).unwrap().unwrap().hours, 2.25);
+
+        assert!(db.insert_entry(d(2026, 11, 20), t, 0.0, None).is_err());
+        assert!(db.insert_entry(d(2026, 11, 20), t, 25.0, None).is_err());
+        assert!(db.insert_entry(d(2026, 11, 20), t, f64::NAN, None).is_err());
+        assert!(db
+            .insert_entry(d(2026, 11, 20), 999_999, 1.0, None)
+            .is_err());
+
+        db.delete_entry(id).unwrap();
+        assert!(db.entry(id).unwrap().is_none());
+        assert!(db.delete_entry(id).is_err());
+    }
+
+    #[test]
+    fn entries_for_date_and_range_join() {
+        let db = db();
+        let cats = db.categories().unwrap();
+        let t1 = db.ensure_title(cats[0].id, "A").unwrap();
+        let t2 = db.ensure_title(cats[1].id, "B").unwrap();
+        db.insert_entry(d(2026, 11, 18), t1, 1.0, None).unwrap();
+        db.insert_entry(d(2026, 11, 19), t2, 2.0, Some("n"))
+            .unwrap();
+        db.insert_entry(d(2026, 11, 20), t1, 0.5, None).unwrap();
+
+        assert_eq!(db.entries_for_date(d(2026, 11, 20)).unwrap().len(), 1);
+        let rows = db
+            .entries_in_range(d(2026, 11, 18), d(2026, 11, 20))
+            .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2].title_name, "A");
+        assert_eq!(rows[2].category_name, "Study");
+        assert_eq!(rows[0].hours, 1.0);
+        assert!(db
+            .entries_in_range(d(2026, 11, 20), d(2026, 11, 18))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn hours_per_category_respects_range() {
+        let db = db();
+        let cats = db.categories().unwrap();
+        let t1 = db.ensure_title(cats[0].id, "A").unwrap();
+        let t2 = db.ensure_title(cats[1].id, "B").unwrap();
+        db.insert_entry(d(2026, 11, 18), t1, 1.0, None).unwrap();
+        db.insert_entry(d(2026, 11, 19), t2, 2.0, None).unwrap();
+        let got = db
+            .hours_per_category(d(2026, 11, 1), d(2026, 11, 30))
+            .unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].category.name, "Book");
+        assert_eq!(got[0].hours, 2.0);
+        assert_eq!(got[1].category.name, "Study");
+        assert_eq!(got[1].hours, 1.0);
+    }
+
+    #[test]
+    fn day_scores_end_to_end_with_cap() {
+        let db = db();
+        let cats = db.categories().unwrap();
+        let game = cats.iter().find(|c| c.name == "Game").unwrap();
+        let cap = db
+            .insert_category(Category {
+                name: "Capped".into(),
+                weight: 0.3,
+                daily_cap_h: Some(2.0),
+                color: "#FBBF24".into(),
+                icon: "▣".into(),
+                ..Category::default()
+            })
+            .unwrap();
+        let t = db.ensure_title(game.id, "Zelda").unwrap();
+        let tc = db.ensure_title(cap, "Whatever").unwrap();
+        db.insert_entry(d(2026, 11, 20), t, 8.0, None).unwrap();
+        db.insert_entry(d(2026, 11, 20), tc, 3.0, None).unwrap();
+
+        let scores = db
+            .day_scores(d(2026, 11, 19), d(2026, 11, 21), DEFAULT_DAILY_TARGET)
+            .unwrap();
+        assert_eq!(scores.len(), 1);
+        assert_eq!(scores[0].date, d(2026, 11, 20));
+        assert!(
+            (scores[0].score - 75.0).abs() < 1e-9,
+            "score {}",
+            scores[0].score
+        );
+    }
+
+    #[test]
+    fn titles_with_stats_totals() {
+        let db = db();
+        let cat = db.categories().unwrap()[0].id;
+        let a = db.ensure_title(cat, "A").unwrap();
+        let b = db.ensure_title(cat, "B").unwrap();
+        db.insert_entry(d(2026, 11, 10), a, 1.0, None).unwrap();
+        db.insert_entry(d(2026, 11, 18), a, 2.0, None).unwrap();
+        db.insert_entry(d(2026, 11, 12), b, 0.5, None).unwrap();
+        let stats = db.titles_with_stats(cat).unwrap();
+        let a_stats = stats.iter().find(|s| s.title.id == a).unwrap();
+        assert_eq!(a_stats.total_hours, 3.0);
+        assert_eq!(a_stats.last_logged, Some(d(2026, 11, 18)));
+        assert_eq!(a_stats.entry_count, 2);
+        let b_stats = stats.iter().find(|s| s.title.id == b).unwrap();
+        assert_eq!(b_stats.total_hours, 0.5);
+    }
+
+    #[test]
+    fn merge_titles_moves_entries() {
+        let db = db();
+        let cat = db.categories().unwrap()[0].id;
+        let a = db.ensure_title(cat, "A").unwrap();
+        let b = db.ensure_title(cat, "B").unwrap();
+        db.insert_entry(d(2026, 11, 20), a, 1.0, None).unwrap();
+        db.merge_titles(a, b).unwrap();
+        assert!(db.title(a).unwrap().is_none());
+        let entries = db.entries_for_date(d(2026, 11, 20)).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title_id, b);
+        assert!(db.merge_titles(b, b).is_err());
+    }
+
+    #[test]
+    fn merge_titles_rolls_back_on_failure() {
+        let db = db();
+        let cat = db.categories().unwrap()[0].id;
+        let a = db.ensure_title(cat, "A").unwrap();
+        db.insert_entry(d(2026, 11, 20), a, 1.0, None).unwrap();
+        let missing_to = a + 10_000;
+        assert!(db.title(missing_to).unwrap().is_none());
+        assert!(db.merge_titles(a, missing_to).is_err());
+
+        assert!(db.title(a).unwrap().is_some());
+        let entries = db.entries_for_date(d(2026, 11, 20)).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title_id, a);
+    }
+
+    #[test]
+    fn deleting_category_cascades() {
+        let db = db();
+        let cat = db.categories().unwrap()[0].id;
+        let t = db.ensure_title(cat, "A").unwrap();
+        db.insert_entry(d(2026, 11, 20), t, 1.0, None).unwrap();
+        db.delete_category(cat).unwrap();
+        assert_eq!(db.entry_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn first_entry_date_tracks_minimum() {
+        let db = db();
+        assert_eq!(db.first_entry_date().unwrap(), None);
+        let cat = db.categories().unwrap()[0].id;
+        let t = db.ensure_title(cat, "A").unwrap();
+        db.insert_entry(d(2026, 11, 18), t, 1.0, None).unwrap();
+        db.insert_entry(d(2026, 11, 10), t, 1.0, None).unwrap();
+        assert_eq!(db.first_entry_date().unwrap(), Some(d(2026, 11, 10)));
+    }
+
+    #[test]
+    fn schema_stored_in_meta() {
+        let db = db();
+        let raw: String = db
+            .conn()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, SCHEMA_VERSION.to_string());
+    }
+}

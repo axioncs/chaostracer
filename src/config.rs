@@ -1,0 +1,205 @@
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub daily_target_hours: f64,
+    pub streak_threshold: f64,
+    pub skip_empty_days: bool,
+    pub ema_alpha: f64,
+    pub accent: String,
+    pub ui_scale: f64,
+    pub mascot_enabled: bool,
+    pub mascot_size: f64,
+    pub bubble_interval_secs: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            daily_target_hours: 4.0,
+            streak_threshold: 60.0,
+            skip_empty_days: false,
+            ema_alpha: 0.2,
+            accent: "#A78BFA".to_string(),
+            ui_scale: 1.0,
+            mascot_enabled: true,
+            mascot_size: 1.0,
+            bubble_interval_secs: 90,
+        }
+    }
+}
+
+impl Config {
+    pub fn sanitize(&mut self) {
+        if !self.daily_target_hours.is_finite() || self.daily_target_hours <= 0.0 {
+            self.daily_target_hours = Config::default().daily_target_hours;
+        }
+        if !self.streak_threshold.is_finite() {
+            self.streak_threshold = Config::default().streak_threshold;
+        }
+        self.streak_threshold = self.streak_threshold.clamp(0.0, 100.0);
+        if !self.ema_alpha.is_finite() {
+            self.ema_alpha = Config::default().ema_alpha;
+        }
+        self.ema_alpha = self.ema_alpha.clamp(0.0, 1.0);
+        if !self.ui_scale.is_finite() || self.ui_scale <= 0.0 {
+            self.ui_scale = 1.0;
+        }
+        self.ui_scale = self.ui_scale.clamp(0.5, 3.0);
+        if !self.mascot_size.is_finite() || self.mascot_size <= 0.0 {
+            self.mascot_size = 1.0;
+        }
+        self.mascot_size = self.mascot_size.clamp(0.25, 4.0);
+        self.bubble_interval_secs = self.bubble_interval_secs.clamp(10, 3600);
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+        };
+        match toml::from_str::<Config>(&text) {
+            Ok(mut c) => {
+                c.sanitize();
+                Ok(c)
+            }
+            Err(e) => {
+                let _ = std::fs::rename(path, path.with_extension("toml.bak"));
+                eprintln!(
+                    "chaostracer: config at {} is invalid ({e}); backed up to config.toml.bak and using defaults",
+                    path.display()
+                );
+                Ok(Self::default())
+            }
+        }
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn to_toml(&self) -> Result<String> {
+        toml::to_string_pretty(self).context("serialize config")
+    }
+
+    #[allow(dead_code)] // M4/M5.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create config directory {}", parent.display()))?;
+        }
+        std::fs::write(path, self.to_toml()?).with_context(|| format!("write {}", path.display()))
+    }
+
+    pub fn load_default() -> Result<(Self, PathBuf)> {
+        let path = default_config_path()?;
+        let cfg = Self::load(&path)?;
+        Ok((cfg, path))
+    }
+}
+
+pub fn default_config_path() -> Result<PathBuf> {
+    if let Ok(p) = std::env::var("CHAOSTRACER_CONFIG") {
+        if !p.trim().is_empty() {
+            return Ok(PathBuf::from(p));
+        }
+    }
+    let dirs = directories::ProjectDirs::from("", "", "chaostracer")
+        .context("could not resolve platform config directory")?;
+    Ok(dirs.config_dir().join("config.toml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("ct-cfg-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    #[test]
+    fn defaults_match_spec() {
+        let c = Config::default();
+        assert_eq!(c.daily_target_hours, 4.0);
+        assert_eq!(c.streak_threshold, 60.0);
+        assert!(!c.skip_empty_days);
+        assert_eq!(c.ema_alpha, 0.2);
+        assert_eq!(c.accent, "#A78BFA");
+        assert_eq!(c.bubble_interval_secs, 90);
+    }
+
+    #[test]
+    fn missing_file_yields_defaults() {
+        let p = tmp("missing");
+        assert_eq!(Config::load(&p).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn round_trip_through_disk() {
+        let p = tmp("roundtrip");
+        let c = Config {
+            daily_target_hours: 6.5,
+            mascot_enabled: false,
+            ..Config::default()
+        };
+        c.save(&p).unwrap();
+        let back = Config::load(&p).unwrap();
+        assert_eq!(back, c);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn unknown_keys_are_ignored() {
+        let p = tmp("unknown");
+        std::fs::write(&p, "daily_target_hours = 3.0\nnope = 1\n[extra]\nfoo = 2\n").unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!(c.daily_target_hours, 3.0);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn partial_file_keeps_other_defaults() {
+        let p = tmp("partial");
+        std::fs::write(&p, "accent = \"#FF0000\"\n").unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!(c.accent, "#FF0000");
+        assert_eq!(c.daily_target_hours, 4.0);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn corrupt_file_is_backed_up_and_defaults_used() {
+        let p = tmp("corrupt");
+        std::fs::write(&p, "this is not toml =\n").unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!(c, Config::default());
+        let bak = p.with_extension("toml.bak");
+        assert!(bak.exists(), "corrupt config should be moved aside");
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(&bak);
+    }
+
+    #[test]
+    fn sanitize_clamps_nonsense() {
+        let mut c = Config {
+            daily_target_hours: 0.0,
+            streak_threshold: 500.0,
+            ema_alpha: 9.0,
+            ui_scale: 0.0,
+            mascot_size: -1.0,
+            bubble_interval_secs: 0,
+            ..Config::default()
+        };
+        c.sanitize();
+        assert!(c.daily_target_hours > 0.0);
+        assert_eq!(c.streak_threshold, 100.0);
+        assert_eq!(c.ema_alpha, 1.0);
+        assert_eq!(c.ui_scale, 1.0);
+        assert_eq!(c.mascot_size, 1.0);
+        assert!(c.bubble_interval_secs >= 10);
+    }
+}
