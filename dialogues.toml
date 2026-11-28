@@ -1,0 +1,143 @@
+[mood.sleepy]
+lines = [
+  "Mm... the clock says {score}. ...never mind.",
+  "You're still awake? How... diligent. Not that I care.",
+  "If you get sleepy, just log it and go. I'll watch the numbers.",
+  "Yawn. Even I can't stay awake at this hour.",
+  "Tomorrow you can thank me for this advice. Or not.",
+  "Don't expect me to be lively right now. It's practically night.",
+  "The score is {score}. That's all I'll say before dawn.",
+  "Go on, finish up. I'll pretend I wasn't yawning.",
+]
+
+[mood.angry]
+lines = [
+  "Score {score}? Seriously? After all that, this is what you show me?",
+  "Hah. I wasn't worried. I was just... checking. That's all.",
+  "Don't look at me like that. You know exactly what you did.",
+  "Only {score} points. I could do better blindfolded, and I don't even have hands.",
+  "Fine. Be that way. I'll remember this.",
+  "You call that a day? I've seen dust bunnies with more ambition.",
+  "It's not like I'm disappointed. ...Okay, maybe a little.",
+  "Get it together. I'm not asking twice.",
+]
+
+[mood.nudging]
+lines = [
+  "Score's {score}. You're close, so... don't stop now, I guess.",
+  "Are you just going to sit there? The target won't hit itself.",
+  "I'm not nagging. I'm stating the obvious. There's a difference.",
+  "{score} points. Hm. I've seen worse. Much worse, unfortunately.",
+  "You should probably do something about that number.",
+  "Don't get comfortable. We both know today isn't over.",
+  "If you need me, I'll be right here. Not that you do.",
+  "Just a little more. ...I said 'little', not 'dramatic'.",
+]
+
+[mood.happy]
+lines = [
+  "{score} points. Hm. Not bad. I suppose I can admit that.",
+  "You did okay today. Don't let it go to your head.",
+  "I'm not smiling. It's just... favorable lighting.",
+  "See? I knew you could manage it. Eventually.",
+  "A decent {score}. You're less hopeless than I assumed.",
+  "Keep this up and I might actually look forward to these reports.",
+  "Good. Now don't ruin it by getting cocky.",
+  "Fine, fine. You earned a quiet 'well done'. That's all.",
+]
+
+[mood.ecstatic]
+lines = [
+  "{score}! That's your best yet, isn't it? I mean—of course it is.",
+  "You actually did it. I'm not surprised. I'm just... verifying.",
+  "Don't get big-headed. But, um, nice work.",
+  "{streak} days straight! I was keeping count, obviously.",
+  "This is what I've been waiting for. Ahem. Moving on.",
+  "Spectacular. There. I said it. Don't make me repeat it.",
+  "Even I can't find anything to complain about. Rude.",
+  "Score {score}! You should log this moment. Or don't. I'm not your manager.",
+]
+
+[event.on_log_high_weight]
+lines = [
+  "{hours}h of {title}? Finally. I was starting to worry.",
+  "Oh? You actually finished {hours}h of {title}. Colour me impressed.",
+  "{hours}h in {category}. Hm. That's more like it.",
+  "Look at you, being productive with {title}. Don't stop.",
+  "A solid {hours}h. I suppose {category} was worth the trouble.",
+  "You logged {title}. I'll allow a tiny smirk.",
+  "{category} for {hours}h. That's the spirit. Keep it.",
+  "{hours}h of {title} already? You're in a good mood today. Or delusional.",
+]
+
+[event.on_log_low_weight]
+lines = [
+  "{hours}h of {title}... Trendy choice. I'll pretend I'm impressed.",
+  "Oh, {category}. Of course. How very you.",
+  "Logging {title} again? You're predictable. ...I like predictable.",
+  "{hours}h in {category}. At least you're consistent.",
+  "Fine, fine. {title} counts too. I'll allow it, reluctantly.",
+  "You spent {hours}h on {title}. I'm not judging. I'm absolutely judging.",
+  "{category}, hm? I'd have picked something else. Whatever.",
+  "Another entry for {title}. I'm keeping score, you know.",
+]
+
+[event.on_log_high_weight_low_score]
+lines = [
+  "{hours}h of {title} and the score's still {score}. Make it count.",
+  "You worked {hours}h and only got {score}? Try harder.",
+  "After {hours}h in {category}, I expected better than {score}.",
+  "{title} again. The score says {score}. The score is not impressed.",
+  "{hours}h in {category} for {score} points. I've seen better ratios.",
+  "You call {hours}h of {title} progress? The number begs to differ.",
+  "{score} points. Don't rest on that {hours}h, okay?",
+  "I'm not angry. I'm just... loudly disappointed. At {score}.",
+]
+
+[event.on_log_low_weight_low_score]
+lines = [
+  "{hours}h of {title} and {score} points. I rest my case.",
+  "So {category} again, and still only {score}. Hmph.",
+  "You logged {title}. The score is {score}. Draw your own conclusion.",
+  "{hours}h in {category} for {score}. Bold strategy. Not a good one.",
+  "At {score}, even {title} can't save you. Told you so.",
+  "Another {hours}h, another {score}. You see the pattern, right?",
+  "{category} is not a miracle worker. Neither am I, apparently.",
+  "{score} points. I'd sigh, but you'd just log more {title}.",
+]
+
+[event.on_streak]
+lines = [
+  "{streak} days in a row. I'm proud of you. Don't make me say it again.",
+  "A {streak}-day streak? Hm. You're better than I thought.",
+  "{streak} straight. I was paying attention, obviously.",
+  "New record: {streak}. I'll pretend I didn't cheer.",
+  "{streak} days. That's not luck. That's... actual effort. Fine.",
+  "Look at that: {streak}. Keep it, or I'll be very annoyed.",
+  "{streak} in a row! I'm not excited. My voice just does that.",
+  "You managed {streak} days. Colour me impressed. Slightly.",
+]
+
+[event.on_idle]
+lines = [
+  "Still there? The score isn't going to improve by staring.",
+  "I'm bored. Do something productive so I have news to report.",
+  "You've been quiet. That's usually when things go wrong.",
+  "Anything for {category} today, or are we just chatting?",
+  "The target is {score} away. I'm just saying.",
+  "If you need a sign to keep going: this is it. Happy now?",
+  "I could tell you to rest. I won't. You know why.",
+  "Tick, tock. The day is still counting. So is your streak.",
+]
+
+[event.on_first_launch]
+lines = [
+  "Oh. You're new. I'll guide you. Not because I want to.",
+  "First time? Try logging something. I'll be here, judging gently.",
+  "So this is where we start. Don't make it boring.",
+  "A fresh slate. {score} points. Nothing to lose, right?",
+  "Hello. I'm your mascot. You may call me... competent.",
+  "If you get stuck, add an entry. I'll say something clever then.",
+  "New here? Good. I like teaching people. It's a responsibility.",
+  "Let's begin. I'll handle the expressions. You handle the hours.",
+]

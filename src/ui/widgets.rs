@@ -283,17 +283,111 @@ pub fn card_hit(ui: &mut Ui, rect: Rect, palette: &Palette, hovered_fill: bool) 
     hovered
 }
 
-pub fn mascot_placeholder(ui: &mut Ui, palette: &Palette) {
-    crate::theme::card_frame(palette, ui, |ui| {
-        ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.3);
-            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(56.0), egui::Sense::hover());
-            ui.painter().circle_stroke(
-                rect.center(),
-                24.0,
-                egui::Stroke::new(2.0_f32, palette.text_dim),
+pub struct BubbleState {
+    pub text: String,
+    pub started: Instant,
+    pub skipped: bool,
+}
+
+impl BubbleState {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            started: Instant::now(),
+            skipped: false,
+        }
+    }
+
+    pub fn expired(&self) -> bool {
+        self.started.elapsed() >= Duration::from_secs(6)
+    }
+}
+
+pub fn speech_bubble(ui: &mut Ui, bubble: &mut BubbleState, palette: &Palette) -> bool {
+    let elapsed = bubble.started.elapsed().as_secs_f32();
+    let chars = (elapsed * 40.0) as usize;
+    if !bubble.skipped {
+        bubble.skipped = chars >= bubble.text.chars().count();
+    }
+    let shown: String = if bubble.skipped {
+        bubble.text.clone()
+    } else {
+        bubble.text.chars().take(chars).collect()
+    };
+    let resp = egui::Frame::NONE
+        .fill(palette.surface_hover)
+        .stroke(Stroke::new(1.0_f32, palette.border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_max_width(320.0);
+            ui.add(
+                egui::Label::new(egui::RichText::new(shown).color(palette.text))
+                    .wrap_mode(egui::TextWrapMode::Wrap),
             );
-            ui.label(egui::RichText::new("Mascot arrives in M3").color(palette.text_dim));
-        });
-    });
+        })
+        .response;
+    if resp.clicked() {
+        bubble.skipped = true;
+    }
+    !bubble.skipped
+}
+
+#[derive(Debug, Clone)]
+struct Particle {
+    pos: Vec2,
+    vel: Vec2,
+    color: Color32,
+    life: f32,
+}
+
+#[derive(Default)]
+pub struct Confetti {
+    parts: Vec<Particle>,
+}
+
+impl Confetti {
+    pub fn burst(&mut self, center: Vec2) {
+        use rand::Rng;
+        let mut rng = rand::rng();
+        for _ in 0..60 {
+            let angle = rng.random_range(0.0..std::f32::consts::TAU);
+            let speed = rng.random_range(80.0..260.0);
+            self.parts.push(Particle {
+                pos: center,
+                vel: Vec2::new(angle.cos() * speed, angle.sin() * speed - 120.0),
+                color: Color32::from_rgb(
+                    rng.random_range(100..255),
+                    rng.random_range(120..255),
+                    rng.random_range(120..255),
+                ),
+                life: rng.random_range(0.8..1.8),
+            });
+        }
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        for p in &mut self.parts {
+            p.vel.y += 300.0 * dt;
+            p.pos += p.vel * dt;
+            p.life -= dt;
+        }
+        self.parts.retain(|p| p.life > 0.0);
+    }
+
+    pub fn draw(&self, painter: &egui::Painter) {
+        for p in &self.parts {
+            let a = (p.life * 160.0).clamp(0.0, 160.0) as u8;
+            let color = Color32::from_rgba_unmultiplied(p.color.r(), p.color.g(), p.color.b(), a);
+            painter.rect_filled(
+                Rect::from_center_size(egui::Pos2::new(p.pos.x, p.pos.y), Vec2::new(6.0, 9.0)),
+                CornerRadius::same(1),
+                color,
+            );
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
 }

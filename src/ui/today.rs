@@ -1,6 +1,7 @@
-use egui::{CornerRadius, Id, RichText, Stroke, Ui, Vec2};
+use egui::{Color32, CornerRadius, Id, Rect, RichText, Stroke, Ui, Vec2};
 
 use crate::app::App;
+use crate::mascot::Mood;
 use crate::scoring::rolling_avg;
 use crate::theme;
 use crate::ui::widgets;
@@ -214,7 +215,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
         let right = &mut cols[1];
         right.vertical(|ui| {
-            widgets::mascot_placeholder(ui, &pal);
+            mascot_panel(app, ui);
         });
     });
 
@@ -224,4 +225,101 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         Stroke::new(0.5_f32, pal.border),
         egui::StrokeKind::Inside,
     );
+}
+
+pub fn mascot_panel(app: &mut App, ui: &mut Ui) {
+    if !app.config.mascot_enabled {
+        ui.label(egui::RichText::new("Mascot off").color(app.palette.text_dim));
+        return;
+    }
+    let pal = app.palette;
+    let mood = app.mood;
+    let prev_mood = app.prev_mood;
+    let fade = app.anim.crossfade();
+    let bob = app.anim.bob();
+    let shake = app.anim.shake_offset();
+    let (sx, sy) = app.anim.scale();
+    let blink = app.anim.blink_scale();
+    let size = app.config.mascot_size as f32;
+    let area = ui.available_rect_before_wrap();
+    if app.confetti_pending {
+        app.confetti.burst(area.center().to_vec2());
+        app.confetti_pending = false;
+    }
+    let tex = app.sprites.get(ui.ctx(), mood);
+    let prev_tex = prev_mood.and_then(|m| app.sprites.get(ui.ctx(), m));
+    let mut bubble = app.bubble.take();
+    let confetti = &app.confetti;
+
+    theme::card_frame(&pal, ui, |ui| {
+        if let Some(b) = bubble.as_mut() {
+            widgets::speech_bubble(ui, b, &pal);
+        }
+        ui.add_space(6.0);
+        let (rect, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), ui.available_height().min(460.0)),
+            egui::Sense::hover(),
+        );
+        let h = rect.height().min(400.0 * size);
+        let w = h * 0.75;
+        let sprite_rect = Rect::from_center_size(
+            rect.center() + Vec2::new(shake, bob),
+            Vec2::new(w * sx, h * sy * blink),
+        );
+        let had_prev = prev_tex.is_some();
+        if let Some(t) = prev_tex {
+            if fade < 1.0 {
+                ui.put(
+                    sprite_rect,
+                    egui::Image::from_texture(egui::load::SizedTexture::from_handle(&t))
+                        .fit_to_exact_size(sprite_rect.size())
+                        .tint(Color32::from_white_alpha(((1.0 - fade) * 255.0) as u8)),
+                );
+            }
+        }
+        if let Some(t) = tex {
+            let alpha = if had_prev { fade } else { 1.0 };
+            ui.put(
+                sprite_rect,
+                egui::Image::from_texture(egui::load::SizedTexture::from_handle(&t))
+                    .fit_to_exact_size(sprite_rect.size())
+                    .tint(Color32::from_white_alpha((alpha * 255.0) as u8)),
+            );
+        } else {
+            let c = theme::hex(match mood {
+                Mood::Sleepy => "#8A8FB5",
+                Mood::Angry => "#F87171",
+                Mood::Nudging => "#FBBF24",
+                Mood::Happy => "#4ADE80",
+                Mood::Ecstatic => "#FACC15",
+            });
+            let head = Rect::from_center_size(
+                rect.center() + Vec2::new(0.0, -h * 0.22),
+                Vec2::new(w * 0.55, h * 0.28),
+            );
+            let body = Rect::from_center_size(
+                rect.center() + Vec2::new(0.0, h * 0.14),
+                Vec2::new(w * 0.7, h * 0.45),
+            );
+            ui.painter().add(egui::Shape::ellipse_filled(
+                head.center(),
+                head.size() * 0.5,
+                c,
+            ));
+            ui.painter().add(egui::Shape::ellipse_filled(
+                body.center(),
+                body.size() * 0.5,
+                c,
+            ));
+        }
+        ui.painter().text(
+            rect.center_bottom() - Vec2::new(0.0, 6.0),
+            egui::Align2::CENTER_BOTTOM,
+            mood.key(),
+            egui::FontId::new(12.0, egui::FontFamily::Proportional),
+            pal.text_dim,
+        );
+        confetti.draw(ui.painter());
+    });
+    app.bubble = bubble;
 }

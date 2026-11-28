@@ -79,12 +79,10 @@ impl Config {
         }
     }
 
-    #[allow(dead_code)] // M4/M5.
     pub fn to_toml(&self) -> Result<String> {
         toml::to_string_pretty(self).context("serialize config")
     }
 
-    #[allow(dead_code)] // M4/M5.
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -109,6 +107,14 @@ pub fn default_config_path() -> Result<PathBuf> {
     let dirs = directories::ProjectDirs::from("", "", "chaostracer")
         .context("could not resolve platform config directory")?;
     Ok(dirs.config_dir().join("config.toml"))
+}
+
+pub fn dialogues_path() -> Result<PathBuf> {
+    let config = default_config_path()?;
+    Ok(config
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("dialogues.toml"))
 }
 
 #[cfg(test)]

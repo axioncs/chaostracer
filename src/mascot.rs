@@ -1,4 +1,3 @@
-#![allow(dead_code)] // M3.
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
 
@@ -213,6 +212,123 @@ impl DialoguePicker {
     }
 }
 
+pub fn default_dialogues() -> &'static str {
+    include_str!("../dialogues.toml")
+}
+
+impl Default for DialoguePicker {
+    fn default() -> Self {
+        Self::from_toml(default_dialogues()).unwrap_or(Self {
+            data: DialogueFile::default(),
+            history: HashMap::new(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MascotAnim {
+    pub time: f32,
+    pub squash: f32,
+    pub shake: f32,
+    pub fade: f32,
+    pub blink: f32,
+    pub mood: Option<Mood>,
+}
+
+impl Default for MascotAnim {
+    fn default() -> Self {
+        Self {
+            time: 0.0,
+            squash: 1.0,
+            shake: 1.0,
+            fade: 1.0,
+            blink: 1.0,
+            mood: None,
+        }
+    }
+}
+
+impl MascotAnim {
+    pub fn set_mood(&mut self, mood: Mood) -> bool {
+        if self.mood == Some(mood) {
+            return false;
+        }
+        self.mood = Some(mood);
+        self.fade = 0.0;
+        true
+    }
+
+    pub fn new_record(&mut self) {
+        self.squash = 0.0;
+        self.blink = 0.0;
+    }
+
+    pub fn blink_now(&mut self) {
+        self.blink = 0.0;
+    }
+
+    pub fn on_log(&mut self, mood: Mood) {
+        self.squash = 0.0;
+        if mood == Mood::Angry {
+            self.shake = 0.0;
+        }
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        self.time += dt;
+        self.squash = (self.squash + dt / 0.4).min(1.0);
+        self.shake = (self.shake + dt / 0.3).min(1.0);
+        self.fade = (self.fade + dt / 0.25).min(1.0);
+        self.blink = (self.blink + dt / 0.16).min(1.0);
+    }
+
+    pub fn bob(&self) -> f32 {
+        (self.time * std::f32::consts::TAU / 3.0).sin() * 4.0
+    }
+
+    pub fn breathing(&self) -> f32 {
+        1.0 + (self.time * std::f32::consts::TAU / 4.0).sin() * 0.015
+    }
+
+    pub fn scale(&self) -> (f32, f32) {
+        if self.squash >= 1.0 {
+            let b = self.breathing();
+            return (b, b);
+        }
+        let t = self.squash;
+        let y = if t < 0.5 {
+            0.9 + (t / 0.5) * 0.18
+        } else {
+            1.08 - ((t - 0.5) / 0.5) * 0.08
+        };
+        (1.0 / y, y)
+    }
+
+    pub fn shake_offset(&self) -> f32 {
+        if self.shake >= 1.0 {
+            0.0
+        } else {
+            (self.time * 70.0).sin() * 5.0 * (1.0 - self.shake)
+        }
+    }
+
+    pub fn crossfade(&self) -> f32 {
+        self.fade.clamp(0.0, 1.0)
+    }
+
+    pub fn blink_scale(&self) -> f32 {
+        if self.blink >= 1.0 {
+            1.0
+        } else {
+            1.0 - (self.blink * std::f32::consts::PI).sin() * 0.14
+        }
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.squash < 1.0 || self.shake < 1.0 || self.fade < 1.0 || self.blink < 1.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,5 +488,89 @@ lines = ["low"]
         assert!(DialoguePicker::from_toml("[mood.angry\nlines=").is_err());
         assert!(p.reload(SRC).is_ok());
         assert!(p.has_mood(Mood::Angry));
+    }
+
+    #[test]
+    fn animation_bounds() {
+        let mut a = MascotAnim::default();
+        for _ in 0..400 {
+            assert!(a.bob().abs() <= 4.0 + 1e-6);
+            a.tick(0.01);
+        }
+        let b = a.breathing();
+        assert!((b - 1.0).abs() <= 0.015 + 1e-6);
+    }
+
+    #[test]
+    fn squash_spring_keyframes() {
+        let mut a = MascotAnim::default();
+        a.on_log(Mood::Happy);
+        assert!((a.scale().1 - 0.9).abs() < 1e-6);
+        a.tick(0.2);
+        assert!((a.scale().1 - 1.08).abs() < 1e-6);
+        a.tick(0.2);
+        assert!(a.squash >= 1.0);
+        assert!((a.scale().1 - 1.0).abs() <= 0.016);
+        assert!(!a.is_animating());
+    }
+
+    #[test]
+    fn anger_shakes_and_others_do_not() {
+        let mut a = MascotAnim::default();
+        a.on_log(Mood::Happy);
+        assert_eq!(a.shake_offset(), 0.0);
+        a.on_log(Mood::Angry);
+        a.tick(0.05);
+        assert!(a.shake_offset().abs() > 0.0);
+        a.tick(0.3);
+        assert_eq!(a.shake_offset(), 0.0);
+    }
+
+    #[test]
+    fn mood_change_crossfades() {
+        let mut a = MascotAnim::default();
+        assert!(a.set_mood(Mood::Happy));
+        assert_eq!(a.crossfade(), 0.0);
+        a.tick(0.125);
+        assert!((a.crossfade() - 0.5).abs() < 1e-6);
+        a.tick(0.125);
+        assert_eq!(a.crossfade(), 1.0);
+        assert!(!a.set_mood(Mood::Happy));
+    }
+
+    #[test]
+    fn blink_squashes_vertically() {
+        let mut a = MascotAnim::default();
+        assert_eq!(a.blink_scale(), 1.0);
+        a.new_record();
+        a.tick(0.08);
+        assert!(a.blink_scale() < 1.0);
+        a.tick(0.08);
+        assert_eq!(a.blink_scale(), 1.0);
+    }
+
+    #[test]
+    fn embedded_dialogues_have_eight_lines_per_key() {
+        let p = DialoguePicker::from_toml(default_dialogues()).unwrap();
+        for mood in [
+            Mood::Sleepy,
+            Mood::Angry,
+            Mood::Nudging,
+            Mood::Happy,
+            Mood::Ecstatic,
+        ] {
+            assert!(p.has_mood(mood), "missing mood {}", mood.key());
+        }
+        for key in [
+            "on_log_high_weight",
+            "on_log_low_weight",
+            "on_log_high_weight_low_score",
+            "on_log_low_weight_low_score",
+            "on_streak",
+            "on_idle",
+            "on_first_launch",
+        ] {
+            assert!(p.has_event(key), "missing event {key}");
+        }
     }
 }

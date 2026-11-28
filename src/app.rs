@@ -1,14 +1,17 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chrono::{Local, NaiveDate};
+use chrono::{Local, NaiveDate, Timelike};
 use egui::{CornerRadius, Id, Rect, Ui};
+use rand::Rng;
 
 use crate::config::Config;
 use crate::db::Db;
+use crate::mascot::{self, default_dialogues, DialoguePicker, MascotAnim, Mood, Vars};
 use crate::model::{Category, DayScore, Entry};
 use crate::theme::{self, Palette};
-use crate::ui::widgets::{Toast, Undo};
+use crate::ui::widgets::{BubbleState, Confetti, Toast, Undo};
 use crate::ui::{self, Screen};
 
 #[derive(Debug, Clone)]
@@ -43,9 +46,52 @@ pub struct EditState {
     pub validation: Option<String>,
 }
 
+fn load_dialogues(path: &Path) -> DialoguePicker {
+    let src = std::fs::read_to_string(path).unwrap_or_else(|_| default_dialogues().to_string());
+    DialoguePicker::from_toml(&src).unwrap_or_default()
+}
+
+pub struct Sprites {
+    dir: PathBuf,
+    cache: HashMap<Mood, Option<egui::TextureHandle>>,
+}
+
+impl Sprites {
+    fn new() -> Self {
+        let dir = std::env::var("CHAOSTRACER_ASSETS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("assets/mascot"));
+        Self {
+            dir,
+            cache: HashMap::new(),
+        }
+    }
+
+    pub fn get(&mut self, ctx: &egui::Context, mood: Mood) -> Option<egui::TextureHandle> {
+        if let Some(v) = self.cache.get(&mood) {
+            return v.clone();
+        }
+        let path = self.dir.join(format!("{}.png", mood.key()));
+        let tex = image::open(&path).ok().map(|img| {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
+            ctx.load_texture(
+                format!("mascot-{}", mood.key()),
+                image,
+                egui::TextureOptions::LINEAR,
+            )
+        });
+        self.cache.insert(mood, tex.clone());
+        tex
+    }
+}
+
 pub struct App {
     pub db: Db,
     pub config: Config,
+    pub config_path: PathBuf,
     pub palette: Palette,
     pub screen: Screen,
     pub categories: Vec<Category>,
@@ -55,17 +101,37 @@ pub struct App {
     pub quick_add: QuickAdd,
     pub editing: Option<EditState>,
     pub toasts: Vec<Toast>,
+    pub dialogue: DialoguePicker,
+    pub dialogues_path: PathBuf,
+    pub mood: Mood,
+    pub prev_mood: Option<Mood>,
+    pub forced_mood: Option<Mood>,
+    pub anim: MascotAnim,
+    pub bubble: Option<BubbleState>,
+    pub confetti: Confetti,
+    pub confetti_pending: bool,
+    pub sprites: Sprites,
     slide_ins: HashMap<i64, Instant>,
+    last_mood_check: Instant,
+    last_bubble: Instant,
+    last_blink: Instant,
 }
 
 impl App {
     pub fn new(db_path: &std::path::Path) -> anyhow::Result<Self> {
-        let (config, _config_path) = Config::load_default()?;
+        let (config, config_path) = Config::load_default()?;
+        let dialogues_path = crate::config::dialogues_path()?;
+        let dialogue = load_dialogues(&dialogues_path);
         let palette = Palette::default().with_accent(theme::hex(&config.accent));
         let db = Db::open(db_path)?;
+        let first_launch = db.meta_get("mascot_first_launch").ok().flatten().is_none();
+        if first_launch {
+            let _ = db.meta_set("mascot_first_launch", "1");
+        }
         let mut app = Self {
             db,
             config,
+            config_path,
             palette,
             screen: Screen::Today,
             categories: Vec::new(),
@@ -75,9 +141,26 @@ impl App {
             quick_add: QuickAdd::default(),
             editing: None,
             toasts: Vec::new(),
+            dialogue,
+            dialogues_path,
+            mood: Mood::Nudging,
+            prev_mood: None,
+            forced_mood: None,
+            anim: MascotAnim::default(),
+            bubble: None,
+            confetti: Confetti::default(),
+            confetti_pending: false,
+            sprites: Sprites::new(),
             slide_ins: HashMap::new(),
+            last_mood_check: Instant::now(),
+            last_bubble: Instant::now(),
+            last_blink: Instant::now(),
         };
         app.refresh()?;
+        app.recompute_mood(false);
+        if first_launch {
+            app.speak_event("on_first_launch");
+        }
         Ok(app)
     }
 
@@ -133,7 +216,11 @@ impl App {
         let date = self.quick_add.date;
         let category_id = cat.id;
         let category_name = cat.name.clone();
+        let category_weight = cat.weight;
         let hours = self.quick_add.hours;
+        let prev_best =
+            crate::scoring::streak(&self.day_scores, self.today(), self.config.streak_threshold)
+                .best;
         let result = (|| -> anyhow::Result<i64> {
             let title_id = self.db.ensure_title(category_id, &title)?;
             self.db.insert_entry(date, title_id, hours, None)
@@ -148,6 +235,29 @@ impl App {
                 self.push_toast(format!("Added {title} to {category_name}"));
                 if let Err(e) = self.refresh() {
                     self.push_toast(format!("Refresh failed: {e}"));
+                }
+                let now = crate::scoring::streak(
+                    &self.day_scores,
+                    self.today(),
+                    self.config.streak_threshold,
+                );
+                let new_record = now.best > prev_best;
+                self.recompute_mood(new_record);
+                self.anim.on_log(self.mood);
+                let vars = Vars {
+                    hours: Some(hours),
+                    title: title.clone(),
+                    category: category_name.clone(),
+                    score: Some(self.today_score),
+                    streak: Some(now.current),
+                };
+                let event = mascot::log_event_key(category_weight, self.today_score);
+                if new_record {
+                    self.speak_event_with("on_streak", &vars);
+                    self.anim.new_record();
+                } else {
+                    let line = self.pick_line(event.as_deref(), &vars);
+                    self.speak(line);
                 }
                 true
             }
@@ -184,6 +294,7 @@ impl App {
         if let Err(e) = self.refresh() {
             self.push_toast(format!("Refresh failed: {e}"));
         }
+        self.recompute_mood(false);
     }
 
     pub fn begin_edit(&mut self, id: i64) {
@@ -241,6 +352,7 @@ impl App {
                 if let Err(e) = self.refresh() {
                     self.push_toast(format!("Refresh failed: {e}"));
                 }
+                self.recompute_mood(false);
             }
             Err(e) => self.push_toast(format!("Update failed: {e}")),
         }
@@ -254,6 +366,7 @@ impl App {
                     if let Err(e) = self.refresh() {
                         self.push_toast(format!("Refresh failed: {e}"));
                     }
+                    self.recompute_mood(false);
                 }
                 Err(e) => self.push_toast(format!("Undo failed: {e}")),
             },
@@ -271,6 +384,127 @@ impl App {
         } else {
             self.slide_ins.remove(&id);
             0.0
+        }
+    }
+
+    fn pick_line(&mut self, event: Option<&str>, vars: &Vars) -> Option<String> {
+        let mood = self.mood;
+        let mut f = |n: usize| rand::rng().random_range(0..n);
+        self.dialogue.pick_for(event, mood, vars, &mut f)
+    }
+
+    fn speak(&mut self, line: Option<String>) {
+        if self.config.mascot_enabled {
+            self.bubble = line.map(BubbleState::new);
+        }
+    }
+
+    fn vars(&self) -> Vars {
+        let streak =
+            crate::scoring::streak(&self.day_scores, self.today(), self.config.streak_threshold);
+        Vars {
+            hours: None,
+            title: String::new(),
+            category: String::new(),
+            score: Some(self.today_score),
+            streak: Some(streak.current),
+        }
+    }
+
+    pub fn speak_event(&mut self, key: &str) {
+        let vars = self.vars();
+        let line = self.pick_line(Some(key), &vars);
+        self.speak(line);
+    }
+
+    fn speak_event_with(&mut self, key: &str, vars: &Vars) {
+        let line = self.pick_line(Some(key), vars);
+        self.speak(line);
+    }
+
+    pub fn recompute_mood(&mut self, new_record: bool) {
+        let hour = Local::now().hour();
+        let mood = self
+            .forced_mood
+            .unwrap_or_else(|| mascot::mood_for(self.today_score, hour, new_record));
+        if mood != self.mood {
+            self.prev_mood = Some(self.mood);
+            self.anim.set_mood(mood);
+            if mood == Mood::Ecstatic {
+                self.confetti_pending = true;
+            }
+        }
+        self.mood = mood;
+    }
+
+    pub fn reload_dialogues(&mut self) {
+        let src = std::fs::read_to_string(&self.dialogues_path)
+            .unwrap_or_else(|_| default_dialogues().to_string());
+        match self.dialogue.reload(&src) {
+            Ok(()) => {
+                let missing = [
+                    Mood::Sleepy,
+                    Mood::Angry,
+                    Mood::Nudging,
+                    Mood::Happy,
+                    Mood::Ecstatic,
+                ]
+                .iter()
+                .any(|m| !self.dialogue.has_mood(*m));
+                if missing {
+                    self.push_toast("Dialogues reloaded; some moods have no lines");
+                } else {
+                    self.push_toast("Dialogues reloaded");
+                }
+            }
+            Err(e) => self.push_toast(format!("Dialogue reload failed: {e}")),
+        }
+    }
+
+    pub fn force_mood(&mut self, mood: Mood) {
+        self.forced_mood = Some(mood);
+        self.recompute_mood(false);
+    }
+
+    pub fn clear_forced_mood(&mut self) {
+        self.forced_mood = None;
+        self.recompute_mood(false);
+    }
+
+    pub fn save_config(&mut self) {
+        if let Err(e) = self.config.save(&self.config_path) {
+            self.push_toast(format!("Config save failed: {e}"));
+        }
+    }
+
+    fn tick_animation(&mut self, ctx: &egui::Context) {
+        let dt = ctx.input(|i| i.stable_dt).min(0.05);
+        self.anim.tick(dt);
+        self.confetti.tick(dt);
+        if self.anim.is_animating() || !self.confetti.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        if self.last_mood_check.elapsed() >= Duration::from_secs(60) {
+            self.last_mood_check = Instant::now();
+            self.recompute_mood(false);
+        }
+        if self.last_blink.elapsed() >= Duration::from_secs(4) {
+            self.last_blink = Instant::now();
+            self.anim.blink_now();
+        }
+        if self.config.mascot_enabled
+            && self.bubble.is_none()
+            && self.last_bubble.elapsed() >= Duration::from_secs(self.config.bubble_interval_secs)
+        {
+            self.last_bubble = Instant::now();
+            self.speak_event("on_idle");
+        }
+        if self.bubble.as_ref().is_some_and(|b| b.expired()) {
+            self.bubble = None;
+            self.last_bubble = Instant::now();
+        }
+        if self.bubble.as_ref().is_some_and(|b| !b.skipped) {
+            ctx.request_repaint_after(Duration::from_millis(25));
         }
     }
 
@@ -395,6 +629,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ui::widgets::background_gradient(ctx, &self.palette);
+        self.tick_animation(ctx);
 
         self.sidebar(ctx);
 
