@@ -171,6 +171,7 @@ pub struct App {
     pub stats_range: StatsRange,
     pub stats_cache: Option<StatsCache>,
     pub day_detail: Option<NaiveDate>,
+    pub day_detail_entries: Vec<EntryRow>,
     pub library: crate::ui::library::LibraryUi,
     pub settings: crate::ui::settings::SettingsUi,
     slide_ins: HashMap<i64, Instant>,
@@ -228,6 +229,7 @@ impl App {
             stats_range: StatsRange::Days30,
             stats_cache: None,
             day_detail: None,
+            day_detail_entries: Vec::new(),
             library: crate::ui::library::LibraryUi::default(),
             settings: crate::ui::settings::SettingsUi::default(),
             slide_ins: HashMap::new(),
@@ -264,6 +266,9 @@ impl App {
         let today = self.today();
         self.today_entries = self.db.entries_in_range(today, today)?;
         self.today_hours = self.db.hours_on(today)?;
+        if let Some(date) = self.day_detail {
+            self.day_detail_entries = self.db.entries_in_range(date, date)?;
+        }
         let from = self.db.first_entry_date()?.unwrap_or(today);
         self.day_scores = self
             .db
@@ -283,6 +288,16 @@ impl App {
             .get(self.quick_add.category_idx)
             .and_then(|c| self.db.titles(c.id).ok())
             .map(|titles| titles.into_iter().map(|t| t.name).collect())
+            .unwrap_or_default();
+    }
+
+    pub fn select_day(&mut self, date: Option<NaiveDate>) {
+        if self.day_detail == date {
+            return;
+        }
+        self.day_detail = date;
+        self.day_detail_entries = date
+            .and_then(|d| self.db.entries_in_range(d, d).ok())
             .unwrap_or_default();
     }
 
@@ -1059,6 +1074,7 @@ mod tests {
         app.ensure_stats();
 
         let ctx = egui::Context::default();
+        app.select_day(Some(today));
         crate::db::reset_query_count();
         fn input() -> egui::RawInput {
             egui::RawInput {

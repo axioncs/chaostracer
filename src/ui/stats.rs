@@ -26,7 +26,7 @@ fn day_detail(app: &mut App, ui: &mut Ui) {
     };
     let mut open = true;
     let palette = app.palette;
-    let entries = app.db.entries_in_range(date, date).unwrap_or_default();
+    let entries = &app.day_detail_entries;
     let score = app
         .day_scores
         .iter()
@@ -46,7 +46,7 @@ fn day_detail(app: &mut App, ui: &mut Ui) {
             if entries.is_empty() {
                 ui.label(egui::RichText::new("No entries on this day.").color(palette.text_dim));
             }
-            for e in &entries {
+            for e in entries {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(&e.category_icon).color(theme::hex(&e.category_color)),
@@ -205,7 +205,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
         });
 
-        app.day_detail = selected;
+        app.select_day(selected);
     });
     day_detail(app, ui);
 }
