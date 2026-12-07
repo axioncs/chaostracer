@@ -169,6 +169,7 @@ fn quick_add(app: &mut App, ui: &mut Ui) {
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let pal = app.palette;
+    let compact = ui.available_width() < 1100.0;
     ui.heading("Today");
     ui.add_space(8.0);
 
@@ -207,12 +208,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
         let right = &mut cols[1];
         right.vertical(|ui| {
-            mascot_panel(app, ui);
+            mascot_panel(app, ui, compact);
         });
     });
 }
 
-pub fn mascot_panel(app: &mut App, ui: &mut Ui) {
+pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
     if !app.config.mascot_enabled {
         ui.label(egui::RichText::new("Mascot off").color(app.palette.text_dim));
         return;
@@ -246,7 +247,7 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui) {
     } else {
         app.anim.blink_scale()
     };
-    let size = app.config.mascot_size as f32;
+    let size = app.config.mascot_size as f32 * if compact { 0.7 } else { 1.0 };
     let area = ui.available_rect_before_wrap();
     if app.confetti_pending {
         app.confetti.burst(area.center().to_vec2());
@@ -260,10 +261,16 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui) {
         }
         ui.add_space(6.0);
         let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), ui.available_height().min(460.0)),
+            Vec2::new(
+                ui.available_width(),
+                ui.available_height()
+                    .min(if compact { 320.0 } else { 460.0 }),
+            ),
             egui::Sense::hover(),
         );
-        let h = rect.height().min(400.0 * size);
+        let h = rect
+            .height()
+            .min((if compact { 280.0 } else { 400.0 }) * size);
         let w = h * 0.75;
         let sprite_rect = Rect::from_center_size(
             rect.center() + Vec2::new(shake, bob),

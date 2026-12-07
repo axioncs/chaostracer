@@ -438,6 +438,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let archived_open = !collapsed.contains(&-1);
 
     egui::ScrollArea::vertical().show(ui, |ui| {
+        if groups.iter().all(|(_, rows)| rows.is_empty()) {
+            ui.label(
+                egui::RichText::new("No titles yet. Log an entry on Today to create one.")
+                    .color(app.palette.text_dim),
+            );
+        }
         for (cat, rows) in &groups {
             if cat.archived {
                 continue;

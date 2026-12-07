@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chrono::{Local, NaiveDate, Timelike};
-use egui::{CornerRadius, Id, Rect, Ui};
+use egui::{CornerRadius, Id, Key, Rect, Ui};
 use rand::Rng;
 
 use crate::config::Config;
@@ -175,6 +175,7 @@ pub struct App {
     pub day_detail_entries: Vec<EntryRow>,
     pub library: crate::ui::library::LibraryUi,
     pub settings: crate::ui::settings::SettingsUi,
+    pub last_delete: Option<Entry>,
     slide_ins: HashMap<i64, Instant>,
     last_mood_check: Instant,
     last_bubble: Instant,
@@ -234,6 +235,7 @@ impl App {
             day_detail_entries: Vec::new(),
             library: crate::ui::library::LibraryUi::default(),
             settings: crate::ui::settings::SettingsUi::default(),
+            last_delete: None,
             slide_ins: HashMap::new(),
             last_mood_check: Instant::now(),
             last_bubble: Instant::now(),
@@ -438,6 +440,7 @@ impl App {
             return;
         }
         self.slide_ins.remove(&id);
+        self.last_delete = Some(entry.clone());
         self.toasts
             .push(Toast::new("Entry deleted").with_undo(Undo::RestoreEntry(entry)));
         if let Err(e) = self.refresh() {
@@ -631,6 +634,32 @@ impl App {
         }
     }
 
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+        if !ctrl {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::N)) {
+            self.screen = Screen::Today;
+            ctx.memory_mut(|m| m.request_focus(Id::new("quick-add-title")));
+        }
+        for (key, screen) in [
+            (Key::Num1, Screen::Today),
+            (Key::Num2, Screen::Stats),
+            (Key::Num3, Screen::Library),
+            (Key::Num4, Screen::Settings),
+        ] {
+            if ctx.input(|i| i.key_pressed(key)) {
+                self.screen = screen;
+            }
+        }
+        if ctx.input(|i| i.key_pressed(Key::Z)) {
+            if let Some(entry) = self.last_delete.take() {
+                self.apply_undo(Undo::RestoreEntry(entry));
+            }
+        }
+    }
+
     fn tick_animation(&mut self, ctx: &egui::Context) {
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
         self.anim.tick(dt);
@@ -788,6 +817,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ui::widgets::background_gradient(ctx, &self.palette);
+        self.handle_shortcuts(ctx);
         self.tick_animation(ctx);
 
         self.sidebar(ctx);
