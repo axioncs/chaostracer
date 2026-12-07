@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ChaosTracer
+Comment=Native daily productivity meter
+Exec=chaostracer
+Icon=chaostracer
+Terminal=false
+Categories=Utility;
