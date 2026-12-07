@@ -151,11 +151,25 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     widgets::donut(ui, &cache.hours, &palette);
                     ui.vertical(|ui| {
                         for h in &cache.hours {
+                            let archived = h.category.archived;
+                            let dot = if archived {
+                                theme::darken(theme::hex(&h.category.color), 0.5)
+                            } else {
+                                theme::hex(&h.category.color)
+                            };
+                            let text = if archived {
+                                format!("{} (archived)", h.category.name)
+                            } else {
+                                h.category.name.clone()
+                            };
+                            let fg = if archived {
+                                palette.text_dim
+                            } else {
+                                palette.text
+                            };
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new("●").color(theme::hex(&h.category.color)),
-                                );
-                                ui.label(&h.category.name);
+                                ui.label(egui::RichText::new("●").color(dot));
+                                ui.label(egui::RichText::new(text).color(fg));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {

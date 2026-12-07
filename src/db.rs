@@ -553,10 +553,9 @@ impl Db {
              LEFT JOIN titles t  ON t.category_id = c.id
              LEFT JOIN entries e ON e.title_id = t.id
                               AND e.date >= ?1 AND e.date <= ?2
-             WHERE c.archived = 0
              GROUP BY c.id
              HAVING hours > 0
-             ORDER BY hours DESC, c.sort_order",
+             ORDER BY c.archived, hours DESC, c.sort_order",
         )?;
         let rows = stmt.query_map(
             params![
@@ -947,6 +946,32 @@ mod tests {
         assert_eq!(got[0].hours, 2.0);
         assert_eq!(got[1].category.name, "Study");
         assert_eq!(got[1].hours, 1.0);
+    }
+
+    #[test]
+    fn hours_per_category_includes_archived() {
+        let db = db();
+        let cats = db.categories().unwrap();
+        let mut archived = cats.iter().find(|c| c.name == "Game").unwrap().clone();
+        archived.archived = true;
+        db.update_category(&archived).unwrap();
+        let t = db.ensure_title(archived.id, "Archived title").unwrap();
+        db.insert_entry(d(2026, 11, 20), t, 3.0, None).unwrap();
+
+        let got = db
+            .hours_per_category(d(2026, 11, 1), d(2026, 11, 30))
+            .unwrap();
+        let row = got
+            .iter()
+            .find(|h| h.category.id == archived.id)
+            .expect("archived hours must appear in the donut");
+        assert!(row.category.archived);
+        assert!((row.hours - 3.0).abs() < 1e-9);
+        assert!(db
+            .active_categories()
+            .unwrap()
+            .iter()
+            .all(|c| c.id != archived.id));
     }
 
     #[test]
