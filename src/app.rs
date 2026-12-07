@@ -172,6 +172,7 @@ pub struct App {
     pub stats_cache: Option<StatsCache>,
     pub day_detail: Option<NaiveDate>,
     pub library: crate::ui::library::LibraryUi,
+    pub settings: crate::ui::settings::SettingsUi,
     slide_ins: HashMap<i64, Instant>,
     last_mood_check: Instant,
     last_bubble: Instant,
@@ -220,6 +221,7 @@ impl App {
             stats_cache: None,
             day_detail: None,
             library: crate::ui::library::LibraryUi::default(),
+            settings: crate::ui::settings::SettingsUi::default(),
             slide_ins: HashMap::new(),
             last_mood_check: Instant::now(),
             last_bubble: Instant::now(),
@@ -923,6 +925,44 @@ mod tests {
             .get_frame(&ctx, Mood::Happy, Frame::Normal)
             .is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_changes_recompute_scores_and_invalidate_cache() {
+        let mut app = test_app("settings-recompute");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Settings input").unwrap();
+        app.db.insert_entry(app.today(), title, 4.0, None).unwrap();
+        app.refresh().unwrap();
+        app.ensure_stats();
+        assert!(app.stats_cache.is_some());
+        assert!((app.today_score - 100.0).abs() < 1e-9);
+
+        let mut draft = crate::ui::settings::CategoryDraft {
+            id: cat,
+            name: "Study".into(),
+            color: "#A78BFA".into(),
+            icon: "▤".into(),
+            weight: 0.5,
+            cap: 2.0,
+            has_cap: false,
+        };
+        crate::ui::settings::write_draft(&mut app, &draft);
+        assert!((app.today_score - 50.0).abs() < 1e-9, "weight not applied");
+        assert!(app.stats_cache.is_none(), "weight did not invalidate stats");
+
+        draft.has_cap = true;
+        draft.cap = 1.0;
+        draft.weight = 1.0;
+        crate::ui::settings::write_draft(&mut app, &draft);
+        assert!((app.today_score - 25.0).abs() < 1e-9, "cap not applied");
+
+        app.ensure_stats();
+        app.config.daily_target_hours = 8.0;
+        let ctx = egui::Context::default();
+        crate::ui::settings::commit_config(&mut app, &ctx, true);
+        assert!((app.today_score - 12.5).abs() < 1e-9, "target not applied");
+        assert!(app.stats_cache.is_none(), "target did not invalidate stats");
     }
 
     #[test]

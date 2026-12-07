@@ -2,29 +2,427 @@ use egui::Ui;
 
 use crate::app::App;
 use crate::mascot::Mood;
+use crate::model::Category;
+use crate::theme;
 
-pub fn show(app: &mut App, ui: &mut Ui) {
-    ui.heading("Settings");
-    ui.checkbox(&mut app.config.mascot_enabled, "Mascot enabled");
+#[derive(Clone, Debug)]
+pub struct CategoryDraft {
+    pub id: i64,
+    pub name: String,
+    pub color: String,
+    pub icon: String,
+    pub weight: f64,
+    pub cap: f64,
+    pub has_cap: bool,
+}
+
+#[derive(Default)]
+pub struct SettingsUi {
+    pub drafts: Vec<CategoryDraft>,
+    pub new_name: String,
+    pub rename: Option<(i64, String)>,
+    pub confirm_delete: Option<(i64, i64)>,
+}
+
+fn sync(app: &mut App) {
+    app.settings.drafts = app
+        .all_categories
+        .iter()
+        .map(|c| CategoryDraft {
+            id: c.id,
+            name: c.name.clone(),
+            color: c.color.clone(),
+            icon: c.icon.clone(),
+            weight: c.weight,
+            cap: c.daily_cap_h.unwrap_or(2.0),
+            has_cap: c.daily_cap_h.is_some(),
+        })
+        .collect();
+}
+
+fn after_db_change(app: &mut App) {
+    if let Err(e) = app.refresh() {
+        app.push_toast(format!("Refresh failed: {e}"));
+    }
+    app.recompute_mood(false);
+}
+
+pub fn commit_config(app: &mut App, ctx: &egui::Context, recompute: bool) {
+    app.save_config();
+    app.apply_theme(ctx);
+    if recompute {
+        after_db_change(app);
+    }
+}
+
+pub fn write_draft(app: &mut App, draft: &CategoryDraft) {
+    let Ok(Some(mut c)) = app.db.category(draft.id) else {
+        app.push_toast("Category no longer exists");
+        return;
+    };
+    c.color = draft.color.clone();
+    c.icon = draft.icon.clone();
+    c.weight = draft.weight;
+    c.daily_cap_h = if draft.has_cap { Some(draft.cap) } else { None };
+    if let Err(e) = app.db.update_category(&c) {
+        app.push_toast(format!("Category update failed: {e}"));
+        return;
+    }
+    after_db_change(app);
+}
+
+fn rename_category(app: &mut App, id: i64, name: &str) {
+    let name = name.trim();
+    if name.is_empty() {
+        app.push_toast("Enter a category name");
+        return;
+    }
+    if let Ok(Some(other)) = app.db.category_by_name(name) {
+        if other.id != id {
+            app.push_toast(format!("'{name}' already exists"));
+            return;
+        }
+    }
+    let Ok(Some(mut c)) = app.db.category(id) else {
+        return;
+    };
+    c.name = name.to_string();
+    if let Err(e) = app.db.update_category(&c) {
+        app.push_toast(format!("Rename failed: {e}"));
+        return;
+    }
+    app.settings.rename = None;
+    after_db_change(app);
+    sync(app);
+}
+
+fn add_category(app: &mut App) {
+    let name = app.settings.new_name.trim().to_string();
+    if name.is_empty() {
+        app.push_toast("Enter a category name");
+        return;
+    }
+    if matches!(app.db.category_by_name(&name), Ok(Some(_))) {
+        app.push_toast(format!("'{name}' already exists"));
+        return;
+    }
+    let order = app.db.categories().map_or(0, |cats| {
+        cats.iter().map(|c| c.sort_order).max().unwrap_or(-1) + 1
+    });
+    let c = Category {
+        name,
+        color: "#A78BFA".to_string(),
+        icon: "•".to_string(),
+        sort_order: order,
+        ..Category::default()
+    };
+    if let Err(e) = app.db.insert_category(c) {
+        app.push_toast(format!("Add failed: {e}"));
+        return;
+    }
+    app.settings.new_name.clear();
+    after_db_change(app);
+    sync(app);
+}
+
+fn move_category(app: &mut App, idx: usize, delta: isize) {
+    let ids: Vec<i64> = app.all_categories.iter().map(|c| c.id).collect();
+    let target = idx as isize + delta;
+    if target < 0 || target as usize >= ids.len() {
+        return;
+    }
+    if let Err(e) = app.db.swap_category_order(ids[idx], ids[target as usize]) {
+        app.push_toast(format!("Reorder failed: {e}"));
+        return;
+    }
+    after_db_change(app);
+    sync(app);
+}
+
+fn delete_category(app: &mut App, id: i64) {
+    if let Err(e) = app.db.delete_category(id) {
+        app.push_toast(format!("Delete failed: {e}"));
+        return;
+    }
+    app.settings.confirm_delete = None;
+    after_db_change(app);
+    sync(app);
+    app.push_toast("Category deleted");
+}
+
+fn categories_section(app: &mut App, ui: &mut Ui) {
+    let pal = app.palette;
+    ui.heading("Categories");
+    ui.label(
+        egui::RichText::new("Archived categories keep their history but leave quick-add.")
+            .small()
+            .color(pal.text_dim),
+    );
+    ui.add_space(6.0);
+
+    let len = app.settings.drafts.len();
+    for i in 0..len {
+        let mut d = app.settings.drafts[i].clone();
+        let mut changed = false;
+        egui::Frame::group(ui.style())
+            .fill(pal.surface)
+            .stroke(egui::Stroke::new(1.0_f32, pal.border))
+            .corner_radius(theme::card_rounding())
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let mut color = theme::hex(&d.color);
+                        if ui.color_edit_button_srgba(&mut color).changed() {
+                            d.color = theme::color_to_hex(color);
+                            changed = true;
+                        }
+                        ui.add(
+                            egui::TextEdit::singleline(&mut d.icon)
+                                .desired_width(30.0)
+                                .char_limit(4),
+                        )
+                        .on_hover_text("Icon");
+                        ui.label(egui::RichText::new(&d.name).strong());
+                        if ui.button("Rename").clicked() {
+                            app.settings.rename = Some((d.id, d.name.clone()));
+                        }
+                        if ui.button("▲").on_hover_text("Move up").clicked() {
+                            move_category(app, i, -1);
+                        }
+                        if ui.button("▼").on_hover_text("Move down").clicked() {
+                            move_category(app, i, 1);
+                        }
+                        let archived = app
+                            .all_categories
+                            .iter()
+                            .find(|c| c.id == d.id)
+                            .is_some_and(|c| c.archived);
+                        if ui
+                            .button(if archived { "Unarchive" } else { "Archive" })
+                            .clicked()
+                        {
+                            if let Ok(Some(mut c)) = app.db.category(d.id) {
+                                c.archived = !archived;
+                                if let Err(e) = app.db.update_category(&c) {
+                                    app.push_toast(format!("Archive failed: {e}"));
+                                } else {
+                                    after_db_change(app);
+                                }
+                            }
+                        }
+                        if ui.button("Delete").clicked() {
+                            let count = app.db.category_entry_count(d.id).unwrap_or(0);
+                            app.settings.confirm_delete = Some((d.id, count));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Weight");
+                        if ui
+                            .add(egui::Slider::new(&mut d.weight, 0.0..=2.0))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut d.has_cap, "Daily cap").changed() {
+                            changed = true;
+                        }
+                        if d.has_cap
+                            && ui
+                                .add(
+                                    egui::DragValue::new(&mut d.cap)
+                                        .speed(0.1)
+                                        .range(0.0..=24.0)
+                                        .suffix(" h"),
+                                )
+                                .changed()
+                        {
+                            changed = true;
+                        }
+                    });
+                });
+            });
+        if changed {
+            write_draft(app, &d);
+            app.settings.drafts[i] = d;
+        }
+        ui.add_space(4.0);
+    }
+
     ui.horizontal(|ui| {
-        ui.label("Mascot size");
         ui.add(
-            egui::DragValue::new(&mut app.config.mascot_size)
-                .speed(0.05)
-                .range(0.25..=4.0)
-                .fixed_decimals(2),
+            egui::TextEdit::singleline(&mut app.settings.new_name)
+                .hint_text("new category name")
+                .desired_width(180.0),
         );
+        if ui.button("Add category").clicked() {
+            add_category(app);
+        }
+    });
+}
+
+fn numbers_section(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
+    let pal = app.palette;
+    ui.add_space(10.0);
+    ui.separator();
+    ui.heading("Scoring");
+    ui.horizontal(|ui| {
+        ui.label("Daily target");
+        if ui
+            .add(
+                egui::DragValue::new(&mut app.config.daily_target_hours)
+                    .speed(0.1)
+                    .range(0.25..=24.0)
+                    .fixed_decimals(2)
+                    .suffix(" h"),
+            )
+            .changed()
+        {
+            commit_config(app, ctx, true);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Streak threshold");
+        if ui
+            .add(
+                egui::DragValue::new(&mut app.config.streak_threshold)
+                    .speed(1.0)
+                    .range(0.0..=100.0),
+            )
+            .changed()
+        {
+            commit_config(app, ctx, false);
+        }
+    });
+    if ui
+        .checkbox(
+            &mut app.config.skip_empty_days,
+            "Skip empty days in averages",
+        )
+        .changed()
+    {
+        commit_config(app, ctx, false);
+    }
+    ui.horizontal(|ui| {
+        ui.label("EMA alpha");
+        if ui
+            .add(
+                egui::DragValue::new(&mut app.config.ema_alpha)
+                    .speed(0.01)
+                    .range(0.0..=1.0)
+                    .fixed_decimals(2),
+            )
+            .changed()
+        {
+            commit_config(app, ctx, false);
+        }
+    });
+    ui.label(
+        egui::RichText::new(format!("Current score {:.1} / 100", app.today_score))
+            .color(pal.text_dim),
+    );
+}
+
+fn theme_section(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
+    ui.add_space(10.0);
+    ui.separator();
+    ui.heading("Theme");
+    ui.horizontal_wrapped(|ui| {
+        for swatch in [
+            "#A78BFA", "#F472B6", "#4ADE80", "#FBBF24", "#F87171", "#38BDF8",
+        ] {
+            let color = theme::hex(swatch);
+            let selected = app.config.accent.eq_ignore_ascii_case(swatch);
+            let btn = egui::Button::new("    ")
+                .fill(color)
+                .stroke(egui::Stroke::new(
+                    if selected { 2.0_f32 } else { 1.0_f32 },
+                    if selected {
+                        app.palette.text
+                    } else {
+                        app.palette.border
+                    },
+                ))
+                .corner_radius(theme::control_rounding());
+            if ui.add(btn).on_hover_text(swatch).clicked() {
+                app.config.accent = swatch.to_string();
+                commit_config(app, ctx, false);
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Custom accent");
+        let mut color = theme::hex(&app.config.accent);
+        if ui.color_edit_button_srgba(&mut color).changed() {
+            app.config.accent = theme::color_to_hex(color);
+            commit_config(app, ctx, false);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("UI scale");
+        if ui
+            .add(
+                egui::DragValue::new(&mut app.config.ui_scale)
+                    .speed(0.05)
+                    .range(0.5..=3.0)
+                    .fixed_decimals(2),
+            )
+            .changed()
+        {
+            commit_config(app, ctx, false);
+        }
+    });
+}
+
+fn mascot_section(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
+    ui.add_space(10.0);
+    ui.separator();
+    ui.heading("Mascot");
+    if ui
+        .checkbox(&mut app.config.mascot_enabled, "Mascot enabled")
+        .changed()
+    {
+        commit_config(app, ctx, false);
+    }
+    ui.horizontal(|ui| {
+        ui.label("Size");
+        if ui
+            .add(
+                egui::DragValue::new(&mut app.config.mascot_size)
+                    .speed(0.05)
+                    .range(0.25..=4.0)
+                    .fixed_decimals(2),
+            )
+            .changed()
+        {
+            commit_config(app, ctx, false);
+        }
     });
     ui.horizontal(|ui| {
         ui.label("Bubble interval (s)");
-        ui.add(egui::DragValue::new(&mut app.config.bubble_interval_secs).range(10..=3600));
+        if ui
+            .add(egui::DragValue::new(&mut app.config.bubble_interval_secs).range(10..=3600))
+            .changed()
+        {
+            commit_config(app, ctx, false);
+        }
     });
-    if ui.button("Save settings").clicked() {
-        app.save_config();
+    ui.horizontal(|ui| {
+        if ui.button("Reload dialogues").clicked() {
+            app.reload_dialogues();
+        }
+        if ui.button("Auto mood").clicked() {
+            app.clear_forced_mood();
+        }
+    });
+    if ui
+        .checkbox(&mut app.config.mascot_dev, "Mascot dev — show mood label")
+        .changed()
+    {
+        commit_config(app, ctx, false);
     }
-    ui.separator();
-    ui.label(egui::RichText::new("Mascot dev").strong());
-    ui.checkbox(&mut app.config.mascot_dev, "Show mood label on sprite");
     ui.horizontal_wrapped(|ui| {
         for m in [
             Mood::Sleepy,
@@ -38,12 +436,71 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
         }
     });
-    ui.horizontal(|ui| {
-        if ui.button("Auto mood").clicked() {
-            app.clear_forced_mood();
+}
+
+fn dialogs(app: &mut App, ctx: &egui::Context) {
+    if let Some((id, buffer)) = app.settings.rename.clone() {
+        let mut open = true;
+        let mut text = buffer;
+        let mut save = false;
+        egui::Window::new("Rename category")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.text_edit_singleline(&mut text);
+                if ui.button("Rename").clicked() {
+                    save = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    app.settings.rename = None;
+                }
+            });
+        if save {
+            rename_category(app, id, &text);
         }
-        if ui.button("Reload dialogues").clicked() {
-            app.reload_dialogues();
+        if !open {
+            app.settings.rename = None;
         }
+    }
+    if let Some((id, count)) = app.settings.confirm_delete {
+        let mut open = true;
+        let mut confirm = false;
+        egui::Window::new("Delete category")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label(format!("Delete this category and its {count} entries?"));
+                ui.label(egui::RichText::new("This cannot be undone.").color(app.palette.danger));
+                if ui.button("Delete").clicked() {
+                    confirm = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    app.settings.confirm_delete = None;
+                }
+            });
+        if confirm {
+            delete_category(app, id);
+        }
+        if !open {
+            app.settings.confirm_delete = None;
+        }
+    }
+}
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    if app.settings.drafts.len() != app.all_categories.len() {
+        sync(app);
+    }
+    let ctx = ui.ctx().clone();
+    ui.heading("Settings");
+    ui.add_space(8.0);
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        categories_section(app, ui);
+        numbers_section(app, ui, &ctx);
+        theme_section(app, ui, &ctx);
+        mascot_section(app, ui, &ctx);
     });
+    dialogs(app, &ctx);
 }

@@ -74,7 +74,6 @@ pub fn hex(s: &str) -> Color32 {
     }
 }
 
-#[allow(dead_code)] // M4/M5.
 pub fn color_to_hex(c: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
 }

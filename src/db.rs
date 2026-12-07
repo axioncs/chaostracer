@@ -305,7 +305,42 @@ impl Db {
         ensure_rowcount(n, "delete category")
     }
 
-    #[allow(dead_code)] // category editor
+    pub fn category_by_name(&self, name: &str) -> Result<Option<Category>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT id, name, weight, daily_cap_h, color, icon, archived, sort_order
+                 FROM categories WHERE name = ?1 COLLATE NOCASE",
+                [name.trim()],
+                row_category,
+            )
+            .optional()?)
+    }
+
+    pub fn swap_category_order(&self, a: i64, b: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let order_a: i64 = tx.query_row(
+            "SELECT sort_order FROM categories WHERE id = ?1",
+            [a],
+            |r| r.get(0),
+        )?;
+        let order_b: i64 = tx.query_row(
+            "SELECT sort_order FROM categories WHERE id = ?1",
+            [b],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "UPDATE categories SET sort_order = ?2 WHERE id = ?1",
+            params![a, order_b],
+        )?;
+        tx.execute(
+            "UPDATE categories SET sort_order = ?2 WHERE id = ?1",
+            params![b, order_a],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn category_entry_count(&self, id: i64) -> Result<i64> {
         Ok(self.conn().query_row(
             "SELECT COUNT(e.id) FROM entries e
