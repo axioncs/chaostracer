@@ -1136,4 +1136,243 @@ mod tests {
         });
         assert_eq!(crate::db::query_count(), 0, "draw path issued SQL");
     }
+
+    fn exp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ct-exp-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn exp_file(app: &App, dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+        let path = dir.join(name);
+        crate::export::write_json(&app.db, &app.config, &path).unwrap();
+        path
+    }
+
+    #[test]
+    fn export_wipe_import_restores_scores_and_settings() {
+        let mut app = test_app("roundtrip");
+        let cat = app.db.categories().unwrap()[0].clone();
+        let mut changed = cat.clone();
+        changed.weight = 1.5;
+        changed.daily_cap_h = Some(3.0);
+        app.db.update_category(&changed).unwrap();
+        app.config.daily_target_hours = 5.0;
+        app.config.streak_threshold = 70.0;
+        app.refresh().unwrap();
+        let title = app.db.ensure_title(cat.id, "Round trip").unwrap();
+        for day in 0..10 {
+            app.db
+                .insert_entry(app.today() - chrono::Duration::days(day), title, 2.5, None)
+                .unwrap();
+        }
+        app.refresh().unwrap();
+        let scores_before = app.day_scores.clone();
+        let streak_before =
+            crate::scoring::streak(&scores_before, app.today(), app.config.streak_threshold);
+        let from = app.today() - chrono::Duration::days(30);
+        let counts_before = app.db.counts_per_date(from, app.today()).unwrap();
+
+        let dir = exp_dir("roundtrip");
+        let path = exp_file(&app, &dir, "export.json");
+        app.db.reset_all().unwrap();
+        app.refresh().unwrap();
+        assert_eq!(app.entry_count, 0);
+
+        let file = crate::export::load(&path).unwrap();
+        let run =
+            crate::export::dry_run(&app.db, &app.config, &file, crate::db::ImportMode::Replace)
+                .unwrap();
+        crate::export::apply(&mut app, &file, &run).unwrap();
+
+        assert_eq!(app.day_scores.len(), scores_before.len());
+        for (a, b) in app.day_scores.iter().zip(&scores_before) {
+            assert_eq!(a.date, b.date);
+            assert!(
+                (a.score - b.score).abs() < 1e-9,
+                "{} != {}",
+                a.score,
+                b.score
+            );
+        }
+        let streak_after =
+            crate::scoring::streak(&app.day_scores, app.today(), app.config.streak_threshold);
+        assert_eq!(streak_before, streak_after);
+        assert_eq!(
+            app.db.counts_per_date(from, app.today()).unwrap(),
+            counts_before
+        );
+        let restored = app.db.category_by_name(&cat.name).unwrap().unwrap();
+        assert!((restored.weight - 1.5).abs() < 1e-9);
+        assert_eq!(restored.daily_cap_h, Some(3.0));
+        assert!((app.config.daily_target_hours - 5.0).abs() < 1e-9);
+        assert!((app.config.streak_threshold - 70.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn merge_import_is_idempotent() {
+        let mut app = test_app("dedup");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Dedup").unwrap();
+        app.db
+            .insert_entry(app.today(), title, 2.0, Some("note"))
+            .unwrap();
+        let dir = exp_dir("dedup");
+        let path = exp_file(&app, &dir, "export.json");
+        let file = crate::export::load(&path).unwrap();
+
+        let first =
+            crate::export::dry_run(&app.db, &app.config, &file, crate::db::ImportMode::Merge)
+                .unwrap();
+        let applied = crate::export::apply(&mut app, &file, &first).unwrap();
+        assert_eq!(applied, first.counts);
+        let before = app.entry_count;
+        let second =
+            crate::export::dry_run(&app.db, &app.config, &file, crate::db::ImportMode::Merge)
+                .unwrap();
+        assert_eq!(second.counts.entries, 0);
+        assert_eq!(second.counts.skipped_entries, file.entries.len());
+        let applied2 = crate::export::apply(&mut app, &file, &second).unwrap();
+        assert_eq!(applied2.entries, 0);
+        assert_eq!(app.entry_count, before);
+    }
+
+    #[test]
+    fn replace_import_rolls_back_on_failure() {
+        let mut app = test_app("rollback");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Rollback").unwrap();
+        app.db.insert_entry(app.today(), title, 2.0, None).unwrap();
+        let before_cats = app.db.categories().unwrap().len();
+        let before_titles = app.db.titles(cat).unwrap().len();
+        let dir = exp_dir("rollback");
+        let path = exp_file(&app, &dir, "export.json");
+        let file = crate::export::load(&path).unwrap();
+        let run =
+            crate::export::dry_run(&app.db, &app.config, &file, crate::db::ImportMode::Replace)
+                .unwrap();
+
+        crate::db::FAIL_IMPORT.with(|c| c.set(true));
+        assert!(crate::export::apply(&mut app, &file, &run).is_err());
+        assert_eq!(app.db.entry_count().unwrap(), 1);
+        assert_eq!(app.db.categories().unwrap().len(), before_cats);
+        assert_eq!(app.db.titles(cat).unwrap().len(), before_titles);
+        assert!(!crate::db::FAIL_IMPORT.with(|c| c.get()));
+    }
+
+    #[test]
+    fn invalid_exports_leave_db_untouched() {
+        let app = test_app("invalid");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Invalid").unwrap();
+        app.db.insert_entry(app.today(), title, 2.0, None).unwrap();
+        let dir = exp_dir("invalid");
+        let path = exp_file(&app, &dir, "base.json");
+        let base: crate::export::ExportFile =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let before = app.db.entry_count().unwrap();
+
+        let malformed = dir.join("malformed.json");
+        std::fs::write(&malformed, "{ not json").unwrap();
+        assert!(crate::export::load(&malformed).is_err());
+
+        enum Bad {
+            Format,
+            Schema,
+            Hours,
+            Weight,
+            Date,
+            Name,
+        }
+        for kind in [
+            Bad::Format,
+            Bad::Schema,
+            Bad::Hours,
+            Bad::Weight,
+            Bad::Date,
+            Bad::Name,
+        ] {
+            let name = match kind {
+                Bad::Format => "format",
+                Bad::Schema => "schema",
+                Bad::Hours => "hours",
+                Bad::Weight => "weight",
+                Bad::Date => "date",
+                Bad::Name => "name",
+            };
+            let mut bad = base.clone();
+            match kind {
+                Bad::Format => bad.format_version = 99,
+                Bad::Schema => bad.schema_version = 99,
+                Bad::Hours => bad.entries[0].hours = 25.0,
+                Bad::Weight => bad.categories[0].weight = 3.0,
+                Bad::Date => bad.entries[0].date = "not-a-date".into(),
+                Bad::Name => bad.categories[0].name.clear(),
+            }
+            let bad_path = dir.join(format!("{name}.json"));
+            std::fs::write(&bad_path, serde_json::to_string(&bad).unwrap()).unwrap();
+            assert!(
+                crate::export::load(&bad_path).is_err(),
+                "{name} was accepted"
+            );
+        }
+        assert_eq!(app.db.entry_count().unwrap(), before);
+    }
+
+    #[test]
+    fn dry_run_counts_match_applied_import() {
+        let mut app = test_app("dryrun");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Preview title").unwrap();
+        app.db.insert_entry(app.today(), title, 2.0, None).unwrap();
+        let dir = exp_dir("dryrun");
+        let path = exp_file(&app, &dir, "export.json");
+        let file = crate::export::load(&path).unwrap();
+
+        let mut target = test_app("dryrun-target");
+        let merge = crate::export::dry_run(
+            &target.db,
+            &target.config,
+            &file,
+            crate::db::ImportMode::Merge,
+        )
+        .unwrap();
+        assert!(merge.counts.titles > 0, "expected titles to be added");
+        let applied = crate::export::apply(&mut target, &file, &merge).unwrap();
+        assert_eq!(applied, merge.counts);
+
+        let replace =
+            crate::export::dry_run(&app.db, &app.config, &file, crate::db::ImportMode::Replace)
+                .unwrap();
+        assert_eq!(replace.counts.categories, file.categories.len());
+        assert_eq!(replace.counts.titles, file.titles.len());
+        assert_eq!(replace.counts.entries, file.entries.len());
+        assert_eq!(replace.counts.skipped_entries, 0);
+        assert_eq!(
+            replace.replace_entries,
+            app.db.entry_count().unwrap() as usize
+        );
+        let applied = crate::export::apply(&mut app, &file, &replace).unwrap();
+        assert_eq!(applied, replace.counts);
+    }
+
+    #[test]
+    fn reset_writes_backup_before_wiping() {
+        let mut app = test_app("reset");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Reset").unwrap();
+        app.db.insert_entry(app.today(), title, 3.0, None).unwrap();
+        let backup = crate::export::reset_with_backup(&mut app).unwrap();
+        assert!(backup.exists(), "backup missing at {}", backup.display());
+        let file = crate::export::load(&backup).unwrap();
+        assert_eq!(file.entries.len(), 1);
+        assert_eq!(app.db.entry_count().unwrap(), 0);
+        assert!(
+            !app.db.categories().unwrap().is_empty(),
+            "defaults reseeded"
+        );
+        assert!(app.stats_cache.is_none());
+        let _ = std::fs::remove_file(&backup);
+    }
 }
