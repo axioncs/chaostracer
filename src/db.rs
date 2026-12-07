@@ -13,6 +13,7 @@ pub const SCHEMA_VERSION: i64 = 1;
 #[cfg(test)]
 thread_local! {
     pub static QUERY_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub static UPDATE_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -23,6 +24,16 @@ pub fn query_count() -> u64 {
 #[cfg(test)]
 pub fn reset_query_count() {
     QUERY_COUNT.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub fn db_update_count() -> u64 {
+    UPDATE_COUNT.with(|c| c.get())
+}
+
+#[cfg(test)]
+pub fn reset_db_update_count() {
+    UPDATE_COUNT.with(|c| c.set(0));
 }
 
 const MIGRATIONS: &[&str] = &[r#"
@@ -286,6 +297,8 @@ impl Db {
     #[allow(dead_code)] // M4/M5.
     pub fn update_category(&self, c: &Category) -> Result<()> {
         check_name(&c.name)?;
+        #[cfg(test)]
+        UPDATE_COUNT.with(|c| c.set(c.get() + 1));
         let n = self.conn().execute(
             "UPDATE categories SET name = ?2, weight = ?3, daily_cap_h = ?4, color = ?5,
              icon = ?6, archived = ?7, sort_order = ?8 WHERE id = ?1",

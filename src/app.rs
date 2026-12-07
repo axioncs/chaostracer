@@ -955,6 +955,33 @@ mod tests {
     }
 
     #[test]
+    fn settings_drag_commits_once() {
+        let mut app = test_app("drag-count");
+        let cat = app.db.categories().unwrap()[0].id;
+        let mut draft = crate::ui::settings::CategoryDraft {
+            id: cat,
+            name: "Study".into(),
+            color: "#A78BFA".into(),
+            icon: "▤".into(),
+            weight: 1.0,
+            cap: 2.0,
+            has_cap: false,
+        };
+        crate::db::reset_db_update_count();
+        for weight in [0.2, 0.4, 0.6, 0.8, 1.2, 1.5] {
+            draft.weight = weight;
+            assert_eq!(crate::db::db_update_count(), 0, "drag tick wrote to the DB");
+        }
+        crate::ui::settings::write_draft(&mut app, &draft);
+        assert_eq!(
+            crate::db::db_update_count(),
+            1,
+            "drag end must write exactly once"
+        );
+        assert!((app.db.category(cat).unwrap().unwrap().weight - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
     fn settings_changes_recompute_scores_and_invalidate_cache() {
         let mut app = test_app("settings-recompute");
         let cat = app.db.categories().unwrap()[0].id;

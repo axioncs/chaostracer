@@ -163,7 +163,7 @@ fn categories_section(app: &mut App, ui: &mut Ui) {
     let len = app.settings.drafts.len();
     for i in 0..len {
         let mut d = app.settings.drafts[i].clone();
-        let mut changed = false;
+        let mut commit = false;
         egui::Frame::group(ui.style())
             .fill(pal.surface)
             .stroke(egui::Stroke::new(1.0_f32, pal.border))
@@ -173,16 +173,22 @@ fn categories_section(app: &mut App, ui: &mut Ui) {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         let mut color = theme::hex(&d.color);
-                        if ui.color_edit_button_srgba(&mut color).changed() {
+                        let color_resp = ui.color_edit_button_srgba(&mut color);
+                        if color_resp.changed() {
                             d.color = theme::color_to_hex(color);
-                            changed = true;
                         }
-                        ui.add(
+                        if color_resp.drag_stopped() || color_resp.lost_focus() {
+                            commit = true;
+                        }
+                        let icon_resp = ui.add(
                             egui::TextEdit::singleline(&mut d.icon)
                                 .desired_width(30.0)
                                 .char_limit(4),
-                        )
-                        .on_hover_text("Icon");
+                        );
+                        let icon_resp = icon_resp.on_hover_text("Icon");
+                        if icon_resp.lost_focus() {
+                            commit = true;
+                        }
                         ui.label(egui::RichText::new(&d.name).strong());
                         if ui.button("Rename").clicked() {
                             app.settings.rename = Some((d.id, d.name.clone()));
@@ -218,33 +224,30 @@ fn categories_section(app: &mut App, ui: &mut Ui) {
                     });
                     ui.horizontal(|ui| {
                         ui.label("Weight");
-                        if ui
-                            .add(egui::Slider::new(&mut d.weight, 0.0..=2.0))
-                            .changed()
-                        {
-                            changed = true;
+                        let resp = ui.add(egui::Slider::new(&mut d.weight, 0.0..=2.0));
+                        if resp.drag_stopped() || resp.lost_focus() {
+                            commit = true;
                         }
                     });
                     ui.horizontal(|ui| {
                         if ui.checkbox(&mut d.has_cap, "Daily cap").changed() {
-                            changed = true;
+                            commit = true;
                         }
-                        if d.has_cap
-                            && ui
-                                .add(
-                                    egui::DragValue::new(&mut d.cap)
-                                        .speed(0.1)
-                                        .range(0.0..=24.0)
-                                        .suffix(" h"),
-                                )
-                                .changed()
-                        {
-                            changed = true;
+                        if d.has_cap {
+                            let resp = ui.add(
+                                egui::DragValue::new(&mut d.cap)
+                                    .speed(0.1)
+                                    .range(0.0..=24.0)
+                                    .suffix(" h"),
+                            );
+                            if resp.drag_stopped() || resp.lost_focus() {
+                                commit = true;
+                            }
                         }
                     });
                 });
             });
-        if changed {
+        if commit {
             write_draft(app, &d);
             app.settings.drafts[i] = d;
         }
@@ -270,16 +273,14 @@ fn numbers_section(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
     ui.heading("Scoring");
     ui.horizontal(|ui| {
         ui.label("Daily target");
-        if ui
-            .add(
-                egui::DragValue::new(&mut app.config.daily_target_hours)
-                    .speed(0.1)
-                    .range(0.25..=24.0)
-                    .fixed_decimals(2)
-                    .suffix(" h"),
-            )
-            .changed()
-        {
+        let resp = ui.add(
+            egui::DragValue::new(&mut app.config.daily_target_hours)
+                .speed(0.1)
+                .range(0.25..=24.0)
+                .fixed_decimals(2)
+                .suffix(" h"),
+        );
+        if resp.drag_stopped() || resp.lost_focus() {
             commit_config(app, ctx, true);
         }
     });
