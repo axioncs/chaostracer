@@ -9,7 +9,7 @@ use rand::Rng;
 use crate::config::Config;
 use crate::db::Db;
 use crate::mascot::{self, default_dialogues, DialoguePicker, MascotAnim, Mood, Vars};
-use crate::model::{Category, CategoryHours, DayScore, Entry};
+use crate::model::{Category, CategoryHours, DayScore, Entry, EntryRow};
 use crate::theme::{self, Palette};
 use crate::ui::widgets::{BubbleState, Confetti, Toast, Undo};
 use crate::ui::{self, Screen};
@@ -49,6 +49,7 @@ pub struct StatsCache {
     pub scores: Vec<DayScore>,
     pub counts: HashMap<NaiveDate, usize>,
     pub hours: Vec<CategoryHours>,
+    pub heatmap_counts: HashMap<NaiveDate, usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +133,10 @@ pub struct App {
     pub palette: Palette,
     pub screen: Screen,
     pub categories: Vec<Category>,
+    pub all_categories: Vec<Category>,
+    pub today_entries: Vec<EntryRow>,
+    pub today_hours: f64,
+    pub title_suggestions: Vec<String>,
     pub entry_count: i64,
     pub day_scores: Vec<DayScore>,
     pub today_score: f64,
@@ -175,6 +180,10 @@ impl App {
             palette,
             screen: Screen::Today,
             categories: Vec::new(),
+            all_categories: Vec::new(),
+            today_entries: Vec::new(),
+            today_hours: 0.0,
+            title_suggestions: Vec::new(),
             entry_count: 0,
             day_scores: Vec::new(),
             today_score: 0.0,
@@ -209,9 +218,24 @@ impl App {
 
     pub fn refresh(&mut self) -> anyhow::Result<()> {
         self.stats_cache = None;
-        self.categories = self.db.active_categories()?;
+        self.all_categories = self.db.categories()?;
+        self.categories = self
+            .all_categories
+            .iter()
+            .filter(|c| !c.archived)
+            .cloned()
+            .collect();
+        if self.categories.is_empty() {
+            self.quick_add.category_idx = 0;
+        } else {
+            self.quick_add.category_idx =
+                self.quick_add.category_idx.min(self.categories.len() - 1);
+        }
+        self.refresh_title_suggestions();
         self.entry_count = self.db.entry_count()?;
         let today = self.today();
+        self.today_entries = self.db.entries_in_range(today, today)?;
+        self.today_hours = self.db.hours_on(today)?;
         let from = self.db.first_entry_date()?.unwrap_or(today);
         self.day_scores = self
             .db
@@ -223,6 +247,15 @@ impl App {
             .map(|d| d.score)
             .unwrap_or(0.0);
         Ok(())
+    }
+
+    pub fn refresh_title_suggestions(&mut self) {
+        self.title_suggestions = self
+            .categories
+            .get(self.quick_add.category_idx)
+            .and_then(|c| self.db.titles(c.id).ok())
+            .map(|titles| titles.into_iter().map(|t| t.name).collect())
+            .unwrap_or_default();
     }
 
     pub fn ensure_stats(&mut self) {
@@ -242,6 +275,11 @@ impl App {
             .unwrap_or_default();
         let counts = self.db.counts_per_date(from, to).unwrap_or_default();
         let hours = self.db.hours_per_category(from, to).unwrap_or_default();
+        let heatmap_from = to - chrono::Duration::days(181);
+        let heatmap_counts = self
+            .db
+            .counts_per_date(heatmap_from, to)
+            .unwrap_or_default();
         self.stats_cache = Some(StatsCache {
             range,
             from,
@@ -249,6 +287,7 @@ impl App {
             scores,
             counts,
             hours,
+            heatmap_counts,
         });
     }
 
@@ -260,14 +299,8 @@ impl App {
         self.toasts.push(Toast::new(message));
     }
 
-    pub fn quick_add_titles(&self) -> Vec<String> {
-        let Some(cat) = self.categories.get(self.quick_add.category_idx) else {
-            return Vec::new();
-        };
-        match self.db.titles(cat.id) {
-            Ok(t) => t.into_iter().map(|t| t.name).collect(),
-            Err(_) => Vec::new(),
-        }
+    pub fn quick_add_titles(&self) -> &[String] {
+        &self.title_suggestions
     }
 
     pub fn submit_quick_add(&mut self) -> bool {
@@ -849,5 +882,43 @@ mod tests {
         app.quick_add.hours = 1.0;
         assert!(app.submit_quick_add());
         assert!(app.stats_cache.is_none());
+    }
+
+    #[test]
+    fn draw_path_runs_zero_sql() {
+        let mut app = test_app("no-sql");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Draw test").unwrap();
+        let today = app.today();
+        for days_ago in 0..30 {
+            app.db
+                .insert_entry(today - chrono::Duration::days(days_ago), title, 2.0, None)
+                .unwrap();
+        }
+        app.refresh().unwrap();
+        app.ensure_stats();
+
+        let ctx = egui::Context::default();
+        crate::db::reset_query_count();
+        fn input() -> egui::RawInput {
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 640.0),
+                )),
+                ..Default::default()
+            }
+        }
+        let _ = ctx.run(input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui::today::show(&mut app, ui);
+            });
+        });
+        let _ = ctx.run(input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui::stats::show(&mut app, ui);
+            });
+        });
+        assert_eq!(crate::db::query_count(), 0, "draw path issued SQL");
     }
 }

@@ -10,6 +10,21 @@ use crate::model::{
 
 pub const SCHEMA_VERSION: i64 = 1;
 
+#[cfg(test)]
+thread_local! {
+    pub static QUERY_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub fn query_count() -> u64 {
+    QUERY_COUNT.with(|c| c.get())
+}
+
+#[cfg(test)]
+pub fn reset_query_count() {
+    QUERY_COUNT.with(|c| c.set(0));
+}
+
 const MIGRATIONS: &[&str] = &[r#"
     CREATE TABLE categories (
       id            INTEGER PRIMARY KEY,
@@ -119,8 +134,9 @@ impl Db {
         Ok(db)
     }
 
-    #[allow(dead_code)] // M4/M5.
     pub fn conn(&self) -> &Connection {
+        #[cfg(test)]
+        QUERY_COUNT.with(|c| c.set(c.get() + 1));
         &self.conn
     }
 
@@ -211,7 +227,7 @@ impl Db {
     }
 
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
-        self.conn.execute(
+        self.conn().execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
@@ -220,7 +236,7 @@ impl Db {
     }
 
     pub fn categories(&self) -> Result<Vec<Category>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT id, name, weight, daily_cap_h, color, icon, archived, sort_order
              FROM categories ORDER BY archived, sort_order, name COLLATE NOCASE",
         )?;
@@ -252,7 +268,7 @@ impl Db {
     #[allow(dead_code)] // M4/M5.
     pub fn insert_category(&self, c: Category) -> Result<i64> {
         check_name(&c.name)?;
-        self.conn.execute(
+        self.conn().execute(
             "INSERT INTO categories (name, weight, daily_cap_h, color, icon, archived, sort_order)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
@@ -265,13 +281,13 @@ impl Db {
                 c.sort_order
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        Ok(self.conn().last_insert_rowid())
     }
 
     #[allow(dead_code)] // M4/M5.
     pub fn update_category(&self, c: &Category) -> Result<()> {
         check_name(&c.name)?;
-        let n = self.conn.execute(
+        let n = self.conn().execute(
             "UPDATE categories SET name = ?2, weight = ?3, daily_cap_h = ?4, color = ?5,
              icon = ?6, archived = ?7, sort_order = ?8 WHERE id = ?1",
             params![
@@ -297,7 +313,7 @@ impl Db {
     }
 
     pub fn titles(&self, category_id: i64) -> Result<Vec<Title>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT id, category_id, name, status FROM titles
              WHERE category_id = ?1 ORDER BY name COLLATE NOCASE",
         )?;
@@ -318,7 +334,7 @@ impl Db {
 
     #[allow(dead_code)] // M4/M5.
     pub fn titles_with_stats(&self, category_id: i64) -> Result<Vec<TitleWithStats>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT t.id, t.category_id, t.name, t.status,
                     COALESCE(SUM(e.hours), 0) AS total_hours,
                     MAX(e.date) AS last_logged,
@@ -362,17 +378,17 @@ impl Db {
         {
             return Ok(id);
         }
-        self.conn.execute(
+        self.conn().execute(
             "INSERT INTO titles (category_id, name, status) VALUES (?1, ?2, 'ongoing')",
             params![category_id, name],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        Ok(self.conn().last_insert_rowid())
     }
 
     #[allow(dead_code)] // M4/M5.
     pub fn rename_title(&self, id: i64, name: &str) -> Result<()> {
         check_name(name)?;
-        let n = self.conn.execute(
+        let n = self.conn().execute(
             "UPDATE titles SET name = ?2 WHERE id = ?1",
             params![id, name.trim()],
         )?;
@@ -381,7 +397,7 @@ impl Db {
 
     #[allow(dead_code)] // M4/M5.
     pub fn set_title_status(&self, id: i64, status: TitleStatus) -> Result<()> {
-        let n = self.conn.execute(
+        let n = self.conn().execute(
             "UPDATE titles SET status = ?2 WHERE id = ?1",
             params![id, status.as_str()],
         )?;
@@ -394,7 +410,7 @@ impl Db {
             anyhow::bail!("cannot merge a title into itself");
         }
         // Rolls back on error.
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn().unchecked_transaction()?;
         tx.execute(
             "UPDATE entries SET title_id = ?2 WHERE title_id = ?1",
             params![from, to],
@@ -423,7 +439,7 @@ impl Db {
         if self.title(title_id)?.is_none() {
             anyhow::bail!("title {title_id} does not exist");
         }
-        self.conn.execute(
+        self.conn().execute(
             "INSERT INTO entries (date, title_id, hours, note, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -434,7 +450,7 @@ impl Db {
                 now_rfc3339()
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        Ok(self.conn().last_insert_rowid())
     }
 
     pub fn restore_entry(&self, e: &Entry) -> Result<()> {
@@ -445,7 +461,7 @@ impl Db {
                 e.title_id
             );
         }
-        self.conn.execute(
+        self.conn().execute(
             "INSERT INTO entries (id, date, title_id, hours, note, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
@@ -462,7 +478,7 @@ impl Db {
 
     pub fn update_entry(&self, e: &Entry) -> Result<()> {
         check_hours(e.hours)?;
-        let n = self.conn.execute(
+        let n = self.conn().execute(
             "UPDATE entries SET date = ?2, title_id = ?3, hours = ?4, note = ?5 WHERE id = ?1",
             params![
                 e.id,
@@ -494,7 +510,7 @@ impl Db {
     }
 
     pub fn entries_for_date(&self, date: NaiveDate) -> Result<Vec<Entry>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT id, date, title_id, hours, note, created_at FROM entries
              WHERE date = ?1 ORDER BY created_at DESC, id DESC",
         )?;
@@ -506,7 +522,7 @@ impl Db {
         if from > to {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT e.id, e.date, e.hours, e.note, e.created_at,
                     t.id, t.name, t.status,
                     c.id, c.name, c.color, c.icon, c.weight, c.daily_cap_h
@@ -530,7 +546,7 @@ impl Db {
         if from > to {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT c.id, c.name, c.weight, c.daily_cap_h, c.color, c.icon, c.archived,
                     c.sort_order, COALESCE(SUM(e.hours), 0) AS hours
              FROM categories c
@@ -572,7 +588,7 @@ impl Db {
         from: NaiveDate,
         to: NaiveDate,
     ) -> Result<std::collections::HashMap<NaiveDate, usize>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT date, COUNT(*) FROM entries WHERE date >= ?1 AND date <= ?2 GROUP BY date",
         )?;
         let rows = stmt.query_map(
@@ -599,7 +615,7 @@ impl Db {
         if from > to {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT e.date, c.id, c.weight, c.daily_cap_h, SUM(e.hours) AS hours
              FROM entries e
              JOIN titles t     ON t.id = e.title_id
@@ -641,7 +657,7 @@ impl Db {
     }
 
     pub fn hours_on(&self, date: NaiveDate) -> Result<f64> {
-        let total: f64 = self.conn.query_row(
+        let total: f64 = self.conn().query_row(
             "SELECT COALESCE(SUM(hours), 0) FROM entries WHERE date = ?1",
             [date.format("%Y-%m-%d").to_string()],
             |r| r.get(0),

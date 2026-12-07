@@ -113,13 +113,14 @@ fn quick_add(app: &mut App, ui: &mut Ui) {
                 );
                 if resp.clicked() {
                     app.quick_add.category_idx = i;
+                    app.refresh_title_suggestions();
                 }
             }
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label("Title");
-            let suggestions = app.quick_add_titles();
+            let suggestions = app.quick_add_titles().to_vec();
             let resp = widgets::autocomplete_text(
                 ui,
                 Id::new("quick-add-title"),
@@ -171,10 +172,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     ui.heading("Today");
     ui.add_space(8.0);
 
-    let entries = app
-        .db
-        .entries_in_range(app.today(), app.today())
-        .unwrap_or_default();
+    let entries = app.today_entries.clone();
     ui.columns(2, |cols| {
         let left = &mut cols[0];
         left.vertical(|ui| {
@@ -185,11 +183,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Daily score").strong().size(18.0));
                         ui.label(
-                            RichText::new(format!(
-                                "{:.1} h logged",
-                                app.db.hours_on(app.today()).unwrap_or(0.0)
-                            ))
-                            .color(pal.text_dim),
+                            RichText::new(format!("{:.1} h logged", app.today_hours,))
+                                .color(pal.text_dim),
                         );
                         summary_row(app, ui);
                     });

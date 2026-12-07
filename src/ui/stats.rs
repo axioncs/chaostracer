@@ -74,6 +74,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         scores: Vec::new(),
         counts: std::collections::HashMap::new(),
         hours: Vec::new(),
+        heatmap_counts: std::collections::HashMap::new(),
     });
 
     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -134,14 +135,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
         ui.add_space(8.0);
 
-        let counts = app
-            .db
-            .counts_per_date(today - chrono::Duration::days(181), today)
-            .unwrap_or_default();
+        let counts = &cache.heatmap_counts;
         theme::card_frame(&palette, ui, |ui| {
             ui.label(egui::RichText::new("Activity · 26 weeks").strong());
             ui.add_space(4.0);
-            widgets::heatmap(ui, today, &app.day_scores, &counts, &palette, &mut selected);
+            widgets::heatmap(ui, today, &app.day_scores, counts, &palette, &mut selected);
         });
         ui.add_space(8.0);
 
