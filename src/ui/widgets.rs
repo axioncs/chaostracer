@@ -630,6 +630,43 @@ pub fn donut(ui: &mut Ui, hours: &[crate::model::CategoryHours], palette: &Palet
     }
 }
 
+pub fn sparkline(ui: &mut Ui, values: &[(NaiveDate, f64)], palette: &Palette, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(6), palette.bg);
+    if values.is_empty() {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "no entries",
+            FontId::new(11.0, egui::FontFamily::Proportional),
+            palette.text_dim,
+        );
+        return;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by_key(|(d, _)| *d);
+    let first_date = sorted[0].0;
+    let x_span = (sorted[sorted.len() - 1].0 - first_date).num_days().max(1) as f32;
+    let max = sorted
+        .iter()
+        .map(|(_, h)| *h)
+        .fold(0.0_f64, f64::max)
+        .max(0.25);
+    let points: Vec<Pos2> = sorted
+        .iter()
+        .map(|(d, h)| {
+            let x = rect.left() + ((*d - first_date).num_days() as f32 / x_span) * rect.width();
+            let y = rect.bottom() - 4.0 - (*h / max) as f32 * (rect.height() - 10.0);
+            egui::pos2(x, y)
+        })
+        .collect();
+    painter.add(egui::Shape::line(
+        points,
+        Stroke::new(2.0_f32, palette.accent),
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

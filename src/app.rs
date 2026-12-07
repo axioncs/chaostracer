@@ -171,6 +171,7 @@ pub struct App {
     pub stats_range: StatsRange,
     pub stats_cache: Option<StatsCache>,
     pub day_detail: Option<NaiveDate>,
+    pub library: crate::ui::library::LibraryUi,
     slide_ins: HashMap<i64, Instant>,
     last_mood_check: Instant,
     last_bubble: Instant,
@@ -218,6 +219,7 @@ impl App {
             stats_range: StatsRange::Days30,
             stats_cache: None,
             day_detail: None,
+            library: crate::ui::library::LibraryUi::default(),
             slide_ins: HashMap::new(),
             last_mood_check: Instant::now(),
             last_bubble: Instant::now(),
@@ -248,6 +250,7 @@ impl App {
         }
         self.refresh_title_suggestions();
         self.entry_count = self.db.entry_count()?;
+        self.library.refresh_from(&self.db);
         let today = self.today();
         self.today_entries = self.db.entries_in_range(today, today)?;
         self.today_hours = self.db.hours_on(today)?;
@@ -920,6 +923,60 @@ mod tests {
             .get_frame(&ctx, Mood::Happy, Frame::Normal)
             .is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn library_rename_conflict_offers_merge() {
+        let mut app = test_app("rename-conflict");
+        let cat = app.db.categories().unwrap()[0].id;
+        let a = app.db.ensure_title(cat, "Alpha").unwrap();
+        let b = app.db.ensure_title(cat, "Beta").unwrap();
+        let err = crate::ui::library::rename_title(&mut app, a, "beta").unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(app.library.merge, Some((a, b)));
+        assert_eq!(app.db.title(a).unwrap().unwrap().name, "Alpha");
+        assert!(app
+            .toasts
+            .iter()
+            .any(|t| t.message.contains("merge instead")));
+    }
+
+    #[test]
+    fn library_merge_rejects_cross_category() {
+        let mut app = test_app("merge-cross");
+        let cats = app.db.categories().unwrap();
+        let a = app.db.ensure_title(cats[0].id, "Same name").unwrap();
+        let b = app.db.ensure_title(cats[1].id, "Same name").unwrap();
+        app.db.insert_entry(app.today(), a, 1.0, None).unwrap();
+        crate::ui::library::merge_into(&mut app, a, b);
+        assert!(app.db.title(a).unwrap().is_some());
+        assert!(app.db.title(b).unwrap().is_some());
+        assert_eq!(app.db.entries_for_title(a).unwrap().len(), 1);
+        assert!(app
+            .toasts
+            .iter()
+            .any(|t| t.message.contains("same category")));
+    }
+
+    #[test]
+    fn archived_title_hides_from_quick_add_but_still_scores() {
+        let mut app = test_app("archive-score");
+        let cat = app.db.categories().unwrap()[3].id;
+        let t = app.db.ensure_title(cat, "Archived work").unwrap();
+        app.db.insert_entry(app.today(), t, 4.0, None).unwrap();
+        app.refresh().unwrap();
+        app.quick_add.category_idx = app.categories.iter().position(|c| c.id == cat).unwrap();
+        app.refresh_title_suggestions();
+        let before = app.today_score;
+        assert!(before > 0.0);
+        assert!(app.quick_add_titles().iter().any(|s| s == "Archived work"));
+
+        let mut c = app.db.category(cat).unwrap().unwrap();
+        c.archived = true;
+        app.db.update_category(&c).unwrap();
+        app.refresh().unwrap();
+        assert!(!app.quick_add_titles().iter().any(|s| s == "Archived work"));
+        assert!((app.today_score - before).abs() < 1e-9);
     }
 
     #[test]

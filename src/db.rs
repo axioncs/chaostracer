@@ -305,6 +305,38 @@ impl Db {
         ensure_rowcount(n, "delete category")
     }
 
+    #[allow(dead_code)] // category editor
+    pub fn category_entry_count(&self, id: i64) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(e.id) FROM entries e
+             JOIN titles t ON t.id = e.title_id
+             WHERE t.category_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn title_by_name_in_category(&self, category_id: i64, name: &str) -> Result<Option<Title>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT id, category_id, name, status FROM titles
+                 WHERE category_id = ?1 AND name = ?2 COLLATE NOCASE",
+                params![category_id, name.trim()],
+                row_title,
+            )
+            .optional()?)
+    }
+
+    pub fn entries_for_title(&self, title_id: i64) -> Result<Vec<Entry>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, date, title_id, hours, note, created_at FROM entries
+             WHERE title_id = ?1 ORDER BY date DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([title_id], row_entry)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
     pub fn titles(&self, category_id: i64) -> Result<Vec<Title>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, category_id, name, status FROM titles
@@ -839,6 +871,21 @@ mod tests {
             .is_err());
         let id = db.categories().unwrap()[0].id;
         assert!(db.ensure_title(id, "  ").is_err());
+    }
+
+    #[test]
+    fn category_entry_count_counts_cascade() {
+        let db = db();
+        let cat = db.categories().unwrap()[0].id;
+        let t1 = db.ensure_title(cat, "One").unwrap();
+        let t2 = db.ensure_title(cat, "Two").unwrap();
+        assert_eq!(db.category_entry_count(cat).unwrap(), 0);
+        db.insert_entry(d(2026, 11, 20), t1, 1.0, None).unwrap();
+        db.insert_entry(d(2026, 11, 21), t2, 1.0, None).unwrap();
+        assert_eq!(db.category_entry_count(cat).unwrap(), 2);
+        db.delete_entry(db.entries_for_date(d(2026, 11, 20)).unwrap()[0].id)
+            .unwrap();
+        assert_eq!(db.category_entry_count(cat).unwrap(), 1);
     }
 
     #[test]
