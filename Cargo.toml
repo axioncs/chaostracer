@@ -3,7 +3,7 @@ name = "chaostracer"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
-description = "Native desktop productivity meter"
+description = "Native desktop productivity meter (under development)"
 license = "MIT"
 
 [[bin]]
