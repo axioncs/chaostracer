@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use egui::Ui;
 
 use crate::app::App;
@@ -22,9 +24,15 @@ pub struct SettingsUi {
     pub new_name: String,
     pub rename: Option<(i64, String)>,
     pub confirm_delete: Option<(i64, i64)>,
+    pub export_path: String,
+    pub import_path: String,
+    pub import_mode: crate::db::ImportMode,
+    pub import_file: Option<crate::export::ExportFile>,
+    pub import_dry: Option<crate::export::DryRun>,
+    pub reset_text: String,
 }
 
-fn sync(app: &mut App) {
+pub fn resync(app: &mut App) {
     app.settings.drafts = app
         .all_categories
         .iter()
@@ -93,7 +101,7 @@ fn rename_category(app: &mut App, id: i64, name: &str) {
     }
     app.settings.rename = None;
     after_db_change(app);
-    sync(app);
+    resync(app);
 }
 
 fn add_category(app: &mut App) {
@@ -122,7 +130,7 @@ fn add_category(app: &mut App) {
     }
     app.settings.new_name.clear();
     after_db_change(app);
-    sync(app);
+    resync(app);
 }
 
 fn move_category(app: &mut App, idx: usize, delta: isize) {
@@ -136,7 +144,7 @@ fn move_category(app: &mut App, idx: usize, delta: isize) {
         return;
     }
     after_db_change(app);
-    sync(app);
+    resync(app);
 }
 
 fn delete_category(app: &mut App, id: i64) {
@@ -146,7 +154,7 @@ fn delete_category(app: &mut App, id: i64) {
     }
     app.settings.confirm_delete = None;
     after_db_change(app);
-    sync(app);
+    resync(app);
     app.push_toast("Category deleted");
 }
 
@@ -439,6 +447,89 @@ fn mascot_section(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
     });
 }
 
+fn data_section(app: &mut App, ui: &mut Ui) {
+    ui.add_space(10.0);
+    ui.separator();
+    ui.heading("Data");
+    ui.label("Export path");
+    ui.add(egui::TextEdit::singleline(&mut app.settings.export_path).desired_width(420.0));
+    ui.horizontal(|ui| {
+        if ui.button("Export JSON").clicked() {
+            let path = PathBuf::from(&app.settings.export_path);
+            match crate::export::write_json(&app.db, &app.config, &path) {
+                Ok(n) => app.push_toast(format!("Exported {n} entries to {}", path.display())),
+                Err(e) => app.push_toast(format!("Export failed: {e}")),
+            }
+        }
+        if ui.button("Export CSV").clicked() {
+            let path = crate::export::csv_path_for(&PathBuf::from(&app.settings.export_path));
+            match crate::export::write_csv(&app.db, &path) {
+                Ok(n) => app.push_toast(format!("Exported {n} entries to {}", path.display())),
+                Err(e) => app.push_toast(format!("Export failed: {e}")),
+            }
+        }
+    });
+    ui.label("Import path");
+    ui.add(egui::TextEdit::singleline(&mut app.settings.import_path).desired_width(420.0));
+    ui.horizontal(|ui| {
+        ui.radio_value(
+            &mut app.settings.import_mode,
+            crate::db::ImportMode::Merge,
+            "Merge",
+        );
+        ui.radio_value(
+            &mut app.settings.import_mode,
+            crate::db::ImportMode::Replace,
+            "Replace",
+        );
+        if ui.button("Import").clicked() {
+            let path = PathBuf::from(&app.settings.import_path);
+            match crate::export::load(&path) {
+                Ok(file) => {
+                    match crate::export::dry_run(
+                        &app.db,
+                        &app.config,
+                        &file,
+                        app.settings.import_mode,
+                    ) {
+                        Ok(run) => {
+                            app.settings.import_file = Some(file);
+                            app.settings.import_dry = Some(run);
+                        }
+                        Err(e) => app.push_toast(format!("Import preview failed: {e}")),
+                    }
+                }
+                Err(e) => app.push_toast(format!("Import file invalid: {e}")),
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Open data folder").clicked() {
+            let dir = crate::export::app_data_dir(app);
+            if let Err(e) = std::process::Command::new("xdg-open").arg(&dir).spawn() {
+                app.push_toast(format!("xdg-open failed ({e}); folder: {}", dir.display()));
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Type RESET to wipe data");
+        ui.add(egui::TextEdit::singleline(&mut app.settings.reset_text).desired_width(90.0));
+        if ui.button("Reset data").clicked() {
+            if app.settings.reset_text.trim() == "RESET" {
+                match crate::export::reset_with_backup(app) {
+                    Ok(backup) => {
+                        app.push_toast(format!("Data reset; backup at {}", backup.display()))
+                    }
+                    Err(e) => app.push_toast(format!("Reset failed: {e}")),
+                }
+                app.settings.reset_text.clear();
+            } else {
+                app.push_toast("Type RESET exactly to wipe data");
+            }
+        }
+    });
+}
+
 fn dialogs(app: &mut App, ctx: &egui::Context) {
     if let Some((id, buffer)) = app.settings.rename.clone() {
         let mut open = true;
@@ -488,11 +579,70 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
             app.settings.confirm_delete = None;
         }
     }
+
+    if let (Some(file), Some(run)) = (
+        app.settings.import_file.clone(),
+        app.settings.import_dry.clone(),
+    ) {
+        let mut open = true;
+        let mut confirm = false;
+        egui::Window::new("Import preview")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(format!("Mode: {:?}", run.mode)).strong());
+                ui.label(format!(
+                    "Categories: add {} · replace {}",
+                    run.counts.categories, run.replace_categories
+                ));
+                ui.label(format!(
+                    "Titles: add {} · replace {}",
+                    run.counts.titles, run.replace_titles
+                ));
+                ui.label(format!(
+                    "Entries: add {} · skip {} · replace {}",
+                    run.counts.entries, run.counts.skipped_entries, run.replace_entries
+                ));
+                for change in &run.config_changes {
+                    ui.label(egui::RichText::new(change).color(app.palette.warn));
+                }
+                ui.add_space(6.0);
+                if ui.button("Confirm import").clicked() {
+                    confirm = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    app.settings.import_file = None;
+                    app.settings.import_dry = None;
+                }
+            });
+        if confirm {
+            match crate::export::apply(app, &file, &run) {
+                Ok(counts) => app.push_toast(format!(
+                    "Imported {} categories, {} titles, {} entries ({} skipped)",
+                    counts.categories, counts.titles, counts.entries, counts.skipped_entries
+                )),
+                Err(e) => app.push_toast(format!("Import failed: {e}")),
+            }
+            app.settings.import_file = None;
+            app.settings.import_dry = None;
+        }
+        if !open {
+            app.settings.import_file = None;
+            app.settings.import_dry = None;
+        }
+    }
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     if app.settings.drafts.len() != app.all_categories.len() {
-        sync(app);
+        resync(app);
+    }
+    if app.settings.export_path.is_empty() {
+        app.settings.export_path = crate::export::default_export_path()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "exports/chaostracer.json".to_string());
+        app.settings.import_path = app.settings.export_path.clone();
     }
     let ctx = ui.ctx().clone();
     ui.heading("Settings");
@@ -502,6 +652,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         numbers_section(app, ui, &ctx);
         theme_section(app, ui, &ctx);
         mascot_section(app, ui, &ctx);
+        data_section(app, ui);
     });
     dialogs(app, &ctx);
 }
