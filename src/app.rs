@@ -8,7 +8,7 @@ use rand::Rng;
 
 use crate::config::Config;
 use crate::db::Db;
-use crate::mascot::{self, default_dialogues, DialoguePicker, MascotAnim, Mood, Vars};
+use crate::mascot::{self, default_dialogues, DialoguePicker, Frame, MascotAnim, Mood, Vars};
 use crate::model::{Category, CategoryHours, DayScore, Entry, EntryRow};
 use crate::theme::{self, Palette};
 use crate::ui::widgets::{BubbleState, Confetti, Toast, Undo};
@@ -91,7 +91,7 @@ fn load_dialogues(path: &Path) -> DialoguePicker {
 
 pub struct Sprites {
     dir: PathBuf,
-    cache: HashMap<Mood, Option<egui::TextureHandle>>,
+    cache: HashMap<(Mood, Frame), Option<egui::TextureHandle>>,
 }
 
 impl Sprites {
@@ -99,29 +99,44 @@ impl Sprites {
         let dir = std::env::var("CHAOSTRACER_ASSETS")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("assets/mascot"));
+        Self::with_dir(dir)
+    }
+
+    fn with_dir(dir: PathBuf) -> Self {
         Self {
             dir,
             cache: HashMap::new(),
         }
     }
 
-    pub fn get(&mut self, ctx: &egui::Context, mood: Mood) -> Option<egui::TextureHandle> {
-        if let Some(v) = self.cache.get(&mood) {
+    pub fn get_frame(
+        &mut self,
+        ctx: &egui::Context,
+        mood: Mood,
+        frame: Frame,
+    ) -> Option<egui::TextureHandle> {
+        let key = (mood, frame);
+        if let Some(v) = self.cache.get(&key) {
             return v.clone();
         }
-        let path = self.dir.join(format!("{}.png", mood.key()));
+        let suffix = match frame {
+            Frame::Normal => "",
+            Frame::Blink => "_blink",
+            Frame::Talk => "_talk",
+        };
+        let path = self.dir.join(format!("{}{}.png", mood.key(), suffix));
         let tex = image::open(&path).ok().map(|img| {
             let rgba = img.to_rgba8();
             let (w, h) = rgba.dimensions();
             let image =
                 egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
             ctx.load_texture(
-                format!("mascot-{}", mood.key()),
+                format!("mascot-{}{}", mood.key(), suffix),
                 image,
                 egui::TextureOptions::LINEAR,
             )
         });
-        self.cache.insert(mood, tex.clone());
+        self.cache.insert(key, tex.clone());
         tex
     }
 }
@@ -887,6 +902,24 @@ mod tests {
         app.quick_add.hours = 1.0;
         assert!(app.submit_quick_add());
         assert!(app.stats_cache.is_none());
+    }
+
+    #[test]
+    fn optional_frames_load_lazily_and_miss_gracefully() {
+        let dir = std::env::temp_dir().join(format!("ct-frames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255]))
+            .save(dir.join("happy_blink.png"))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut sprites = Sprites::with_dir(dir.clone());
+        assert!(sprites.get_frame(&ctx, Mood::Happy, Frame::Blink).is_some());
+        assert!(sprites.get_frame(&ctx, Mood::Happy, Frame::Talk).is_none());
+        assert!(sprites
+            .get_frame(&ctx, Mood::Happy, Frame::Normal)
+            .is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use egui::{Color32, CornerRadius, Id, Rect, RichText, Ui, Vec2};
 
 use crate::app::App;
-use crate::mascot::Mood;
+use crate::mascot::{Frame, Mood};
 use crate::scoring::rolling_avg;
 use crate::theme;
 use crate::ui::widgets;
@@ -224,16 +224,34 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui) {
     let bob = app.anim.bob();
     let shake = app.anim.shake_offset();
     let (sx, sy) = app.anim.scale();
-    let blink = app.anim.blink_scale();
+    let mut bubble = app.bubble.take();
+    let typing = bubble.as_ref().is_some_and(|b| !b.skipped);
+    let blink_tex = app.sprites.get_frame(ui.ctx(), mood, Frame::Blink);
+    let talk_tex = app.sprites.get_frame(ui.ctx(), mood, Frame::Talk);
+    let frame = crate::mascot::select_frame(
+        blink_tex.is_some(),
+        talk_tex.is_some(),
+        app.anim.blink,
+        typing,
+        app.anim.time,
+    );
+    let tex = match frame {
+        Frame::Blink => blink_tex,
+        Frame::Talk => talk_tex,
+        Frame::Normal => app.sprites.get_frame(ui.ctx(), mood, Frame::Normal),
+    };
+    let prev_tex = prev_mood.and_then(|m| app.sprites.get_frame(ui.ctx(), m, Frame::Normal));
+    let blink = if frame == Frame::Blink {
+        1.0
+    } else {
+        app.anim.blink_scale()
+    };
     let size = app.config.mascot_size as f32;
     let area = ui.available_rect_before_wrap();
     if app.confetti_pending {
         app.confetti.burst(area.center().to_vec2());
         app.confetti_pending = false;
     }
-    let tex = app.sprites.get(ui.ctx(), mood);
-    let prev_tex = prev_mood.and_then(|m| app.sprites.get(ui.ctx(), m));
-    let mut bubble = app.bubble.take();
     let confetti = &app.confetti;
 
     theme::card_frame(&pal, ui, |ui| {

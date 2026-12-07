@@ -22,6 +22,29 @@ impl Mood {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Frame {
+    Normal,
+    Blink,
+    Talk,
+}
+
+pub fn select_frame(
+    has_blink: bool,
+    has_talk: bool,
+    blink_progress: f32,
+    typing: bool,
+    time: f32,
+) -> Frame {
+    if has_blink && blink_progress < 1.0 {
+        return Frame::Blink;
+    }
+    if has_talk && typing && ((time.max(0.0) / 0.14) as u32) % 2 == 0 {
+        return Frame::Talk;
+    }
+    Frame::Normal
+}
+
 pub fn mood_for(score: f64, hour: u32, new_record: bool) -> Mood {
     if new_record || score >= 90.0 {
         Mood::Ecstatic
@@ -342,6 +365,20 @@ lines = ["low"]
 
     fn first(_: usize) -> usize {
         0
+    }
+
+    #[test]
+    fn frame_selection() {
+        assert_eq!(select_frame(false, false, 0.0, true, 0.0), Frame::Normal);
+        assert_eq!(select_frame(false, true, 1.0, false, 0.0), Frame::Normal);
+        assert_eq!(select_frame(false, true, 1.0, true, 0.0), Frame::Talk);
+        assert_eq!(select_frame(false, true, 1.0, true, 0.14), Frame::Normal);
+        assert_eq!(select_frame(false, true, 1.0, true, 0.28), Frame::Talk);
+        assert_eq!(select_frame(true, false, 0.5, false, 0.0), Frame::Blink);
+        assert_eq!(select_frame(true, false, 1.0, false, 0.0), Frame::Normal);
+        assert_eq!(select_frame(true, true, 0.2, true, 0.0), Frame::Blink);
+        assert_eq!(select_frame(true, true, 1.0, true, -1.0), Frame::Talk);
+        assert_eq!(select_frame(false, true, 1.0, true, -1.0), Frame::Talk);
     }
 
     #[test]
