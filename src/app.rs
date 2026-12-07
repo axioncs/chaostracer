@@ -182,6 +182,14 @@ pub struct App {
 impl App {
     pub fn new(db_path: &std::path::Path) -> anyhow::Result<Self> {
         let (config, config_path) = Config::load_default()?;
+        Self::new_with(db_path, config, config_path)
+    }
+
+    fn new_with(
+        db_path: &std::path::Path,
+        config: Config,
+        config_path: PathBuf,
+    ) -> anyhow::Result<Self> {
         let dialogues_path = crate::config::dialogues_path()?;
         let dialogue = load_dialogues(&dialogues_path);
         let palette = Palette::default().with_accent(theme::hex(&config.accent));
@@ -792,8 +800,12 @@ mod tests {
     fn test_app(name: &str) -> App {
         let path =
             std::env::temp_dir().join(format!("ct-app-{}-{name}.sqlite", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        App::new(&path).expect("app with temp db")
+        let config =
+            std::env::temp_dir().join(format!("ct-app-{}-{name}.toml", std::process::id()));
+        for p in [&path, &config] {
+            let _ = std::fs::remove_file(p);
+        }
+        App::new_with(&path, Config::default(), config).expect("app with temp db and config")
     }
 
     #[test]
@@ -1065,6 +1077,16 @@ mod tests {
         let _ = ctx.run(input(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui::stats::show(&mut app, ui);
+            });
+        });
+        let _ = ctx.run(input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui::library::show(&mut app, ui);
+            });
+        });
+        let _ = ctx.run(input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui::settings::show(&mut app, ui);
             });
         });
         assert_eq!(crate::db::query_count(), 0, "draw path issued SQL");

@@ -104,7 +104,7 @@ fn now_rfc3339() -> String {
 }
 
 pub struct Db {
-    conn: Connection,
+    raw: Connection,
 }
 
 impl Db {
@@ -116,7 +116,7 @@ impl Db {
         let conn = Connection::open(path)
             .with_context(|| format!("open database at {}", path.display()))?;
         configure(&conn)?;
-        let mut db = Self { conn };
+        let mut db = Self { raw: conn };
         db.migrate()?;
         db.seed()?;
         Ok(db)
@@ -126,7 +126,7 @@ impl Db {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         configure(&conn)?;
-        let mut db = Self { conn };
+        let mut db = Self { raw: conn };
         db.migrate()?;
         db.seed()?;
         Ok(db)
@@ -135,13 +135,19 @@ impl Db {
     pub fn conn(&self) -> &Connection {
         #[cfg(test)]
         QUERY_COUNT.with(|c| c.set(c.get() + 1));
-        &self.conn
+        &self.raw
+    }
+
+    pub fn conn_mut(&mut self) -> &mut Connection {
+        #[cfg(test)]
+        QUERY_COUNT.with(|c| c.set(c.get() + 1));
+        &mut self.raw
     }
 
     #[allow(dead_code)] // M4/M5.
     pub fn schema_version(&self) -> Result<i64> {
         let v: Option<String> = self
-            .conn
+            .conn()
             .query_row(
                 "SELECT value FROM meta WHERE key = 'schema_version'",
                 [],
@@ -155,7 +161,7 @@ impl Db {
     }
 
     fn migrate(&mut self) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn_mut().transaction()?;
         {
             let mut stmt = tx.prepare(
                 "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -195,12 +201,12 @@ impl Db {
 
     fn seed(&mut self) -> Result<()> {
         let count: i64 = self
-            .conn
+            .conn()
             .query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))?;
         if count > 0 {
             return Ok(());
         }
-        let tx = self.conn.transaction()?;
+        let tx = self.conn_mut().transaction()?;
         for (i, (name, weight, cap, color, icon)) in SEED_CATEGORIES.iter().enumerate() {
             tx.execute(
                 "INSERT INTO categories (name, weight, daily_cap_h, color, icon, archived, sort_order)
@@ -214,7 +220,7 @@ impl Db {
 
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
         Ok(self
-            .conn
+            .conn()
             .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
             .optional()?)
     }
@@ -248,7 +254,7 @@ impl Db {
     #[allow(dead_code)] // M4/M5.
     pub fn category(&self, id: i64) -> Result<Option<Category>> {
         Ok(self
-            .conn
+            .conn()
             .query_row(
                 "SELECT id, name, weight, daily_cap_h, color, icon, archived, sort_order
                  FROM categories WHERE id = ?1",
@@ -300,7 +306,7 @@ impl Db {
     #[allow(dead_code)] // M4/M5.
     pub fn delete_category(&self, id: i64) -> Result<()> {
         let n = self
-            .conn
+            .conn()
             .execute("DELETE FROM categories WHERE id = ?1", [id])?;
         ensure_rowcount(n, "delete category")
     }
@@ -318,7 +324,7 @@ impl Db {
     }
 
     pub fn swap_category_order(&self, a: i64, b: i64) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn().unchecked_transaction()?;
         let order_a: i64 = tx.query_row(
             "SELECT sort_order FROM categories WHERE id = ?1",
             [a],
@@ -383,7 +389,7 @@ impl Db {
 
     pub fn title(&self, id: i64) -> Result<Option<Title>> {
         Ok(self
-            .conn
+            .conn()
             .query_row(
                 "SELECT id, category_id, name, status FROM titles WHERE id = ?1",
                 [id],
@@ -428,7 +434,7 @@ impl Db {
         check_name(name)?;
         let name = name.trim();
         if let Some(id) = self
-            .conn
+            .conn()
             .query_row(
                 "SELECT id FROM titles WHERE category_id = ?1 AND name = ?2 COLLATE NOCASE",
                 params![category_id, name],
@@ -483,7 +489,7 @@ impl Db {
     #[allow(dead_code)] // M4/M5.
     pub fn delete_title(&self, id: i64) -> Result<()> {
         let n = self
-            .conn
+            .conn()
             .execute("DELETE FROM titles WHERE id = ?1", [id])?;
         ensure_rowcount(n, "delete title")
     }
@@ -553,14 +559,14 @@ impl Db {
 
     pub fn delete_entry(&self, id: i64) -> Result<()> {
         let n = self
-            .conn
+            .conn()
             .execute("DELETE FROM entries WHERE id = ?1", [id])?;
         ensure_rowcount(n, "delete entry")
     }
 
     pub fn entry(&self, id: i64) -> Result<Option<Entry>> {
         Ok(self
-            .conn
+            .conn()
             .query_row(
                 "SELECT id, date, title_id, hours, note, created_at FROM entries WHERE id = ?1",
                 [id],
@@ -726,13 +732,13 @@ impl Db {
 
     pub fn entry_count(&self) -> Result<i64> {
         Ok(self
-            .conn
+            .conn()
             .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))?)
     }
 
     pub fn first_entry_date(&self) -> Result<Option<NaiveDate>> {
         Ok(self
-            .conn
+            .conn()
             .query_row("SELECT MIN(date) FROM entries", [], |r| {
                 r.get::<_, Option<String>>(0)
             })?
