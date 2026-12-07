@@ -82,11 +82,19 @@ fn seed_demo_data(db: &db::Db, days: usize, end: NaiveDate) -> anyhow::Result<us
 }
 
 fn main() -> anyhow::Result<()> {
+    let log_dir = db::default_db_path()?
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf();
+    std::fs::create_dir_all(&log_dir)?;
+    let file_appender = tracing_appender::rolling::never(&log_dir, "chaostracer.log");
+    let (non_blocking, _log_guard) = tracing_appender::non_blocking(file_appender);
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
+        .with_writer(non_blocking)
         .init();
 
     let demo = demo_path();
@@ -167,6 +175,7 @@ impl eframe::App for StartupApp {
                     self.state = Some(a);
                 }
                 Err(e) => {
+                    tracing::error!("failed to start: {e:#}");
                     eprintln!("chaostracer: failed to start: {e:#}");
                     let _ = frame;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);

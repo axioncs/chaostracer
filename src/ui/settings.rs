@@ -50,7 +50,7 @@ pub fn resync(app: &mut App) {
 
 fn after_db_change(app: &mut App) {
     if let Err(e) = app.refresh() {
-        app.push_toast(format!("Refresh failed: {e}"));
+        app.push_error(format!("Refresh failed: {e}"));
     }
     app.recompute_mood(false);
 }
@@ -73,7 +73,7 @@ pub fn write_draft(app: &mut App, draft: &CategoryDraft) {
     c.weight = draft.weight;
     c.daily_cap_h = if draft.has_cap { Some(draft.cap) } else { None };
     if let Err(e) = app.db.update_category(&c) {
-        app.push_toast(format!("Category update failed: {e}"));
+        app.push_error(format!("Category update failed: {e}"));
         return;
     }
     after_db_change(app);
@@ -96,7 +96,7 @@ fn rename_category(app: &mut App, id: i64, name: &str) {
     };
     c.name = name.to_string();
     if let Err(e) = app.db.update_category(&c) {
-        app.push_toast(format!("Rename failed: {e}"));
+        app.push_error(format!("Rename failed: {e}"));
         return;
     }
     app.settings.rename = None;
@@ -125,7 +125,7 @@ fn add_category(app: &mut App) {
         ..Category::default()
     };
     if let Err(e) = app.db.insert_category(c) {
-        app.push_toast(format!("Add failed: {e}"));
+        app.push_error(format!("Add failed: {e}"));
         return;
     }
     app.settings.new_name.clear();
@@ -140,7 +140,7 @@ fn move_category(app: &mut App, idx: usize, delta: isize) {
         return;
     }
     if let Err(e) = app.db.swap_category_order(ids[idx], ids[target as usize]) {
-        app.push_toast(format!("Reorder failed: {e}"));
+        app.push_error(format!("Reorder failed: {e}"));
         return;
     }
     after_db_change(app);
@@ -149,7 +149,7 @@ fn move_category(app: &mut App, idx: usize, delta: isize) {
 
 fn delete_category(app: &mut App, id: i64) {
     if let Err(e) = app.db.delete_category(id) {
-        app.push_toast(format!("Delete failed: {e}"));
+        app.push_error(format!("Delete failed: {e}"));
         return;
     }
     app.settings.confirm_delete = None;
@@ -219,7 +219,7 @@ fn categories_section(app: &mut App, ui: &mut Ui) {
                             if let Ok(Some(mut c)) = app.db.category(d.id) {
                                 c.archived = !archived;
                                 if let Err(e) = app.db.update_category(&c) {
-                                    app.push_toast(format!("Archive failed: {e}"));
+                                    app.push_error(format!("Archive failed: {e}"));
                                 } else {
                                     after_db_change(app);
                                 }
@@ -458,14 +458,14 @@ fn data_section(app: &mut App, ui: &mut Ui) {
             let path = PathBuf::from(&app.settings.export_path);
             match crate::export::write_json(&app.db, &app.config, &path) {
                 Ok(n) => app.push_toast(format!("Exported {n} entries to {}", path.display())),
-                Err(e) => app.push_toast(format!("Export failed: {e}")),
+                Err(e) => app.push_error(format!("Export failed: {e}")),
             }
         }
         if ui.button("Export CSV").clicked() {
             let path = crate::export::csv_path_for(&PathBuf::from(&app.settings.export_path));
             match crate::export::write_csv(&app.db, &path) {
                 Ok(n) => app.push_toast(format!("Exported {n} entries to {}", path.display())),
-                Err(e) => app.push_toast(format!("Export failed: {e}")),
+                Err(e) => app.push_error(format!("Export failed: {e}")),
             }
         }
     });
@@ -496,7 +496,7 @@ fn data_section(app: &mut App, ui: &mut Ui) {
                             app.settings.import_file = Some(file);
                             app.settings.import_dry = Some(run);
                         }
-                        Err(e) => app.push_toast(format!("Import preview failed: {e}")),
+                        Err(e) => app.push_error(format!("Import preview failed: {e}")),
                     }
                 }
                 Err(e) => app.push_toast(format!("Import file invalid: {e}")),
@@ -507,7 +507,7 @@ fn data_section(app: &mut App, ui: &mut Ui) {
         if ui.button("Open data folder").clicked() {
             let dir = crate::export::app_data_dir(app);
             if let Err(e) = std::process::Command::new("xdg-open").arg(&dir).spawn() {
-                app.push_toast(format!("xdg-open failed ({e}); folder: {}", dir.display()));
+                app.push_error(format!("xdg-open failed ({e}); folder: {}", dir.display()));
             }
         }
     });
@@ -520,7 +520,7 @@ fn data_section(app: &mut App, ui: &mut Ui) {
                     Ok(backup) => {
                         app.push_toast(format!("Data reset; backup at {}", backup.display()))
                     }
-                    Err(e) => app.push_toast(format!("Reset failed: {e}")),
+                    Err(e) => app.push_error(format!("Reset failed: {e}")),
                 }
                 app.settings.reset_text.clear();
             } else {
@@ -622,7 +622,7 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
                     "Imported {} categories, {} titles, {} entries ({} skipped)",
                     counts.categories, counts.titles, counts.entries, counts.skipped_entries
                 )),
-                Err(e) => app.push_toast(format!("Import failed: {e}")),
+                Err(e) => app.push_error(format!("Import failed: {e}")),
             }
             app.settings.import_file = None;
             app.settings.import_dry = None;

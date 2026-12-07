@@ -418,7 +418,7 @@ pub fn dry_run(
 
 fn after_change(app: &mut App) {
     if let Err(e) = app.refresh() {
-        app.push_toast(format!("Refresh failed: {e}"));
+        app.push_error(format!("Refresh failed: {e}"));
     }
     crate::ui::settings::resync(app);
     app.day_detail = None;

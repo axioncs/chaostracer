@@ -89,6 +89,25 @@ fn load_dialogues(path: &Path) -> DialoguePicker {
     DialoguePicker::from_toml(&src).unwrap_or_default()
 }
 
+fn asset_root() -> PathBuf {
+    if let Ok(path) = std::env::var("CHAOSTRACER_ASSETS") {
+        if !path.trim().is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    let local = PathBuf::from("assets");
+    if local.is_dir() {
+        return local;
+    }
+    if let Some(path) = option_env!("CHAOS_NIX_ASSETS") {
+        let path = PathBuf::from(path);
+        if path.is_dir() {
+            return path;
+        }
+    }
+    local
+}
+
 pub struct Sprites {
     dir: PathBuf,
     cache: HashMap<(Mood, Frame), Option<egui::TextureHandle>>,
@@ -96,10 +115,7 @@ pub struct Sprites {
 
 impl Sprites {
     fn new() -> Self {
-        let dir = std::env::var("CHAOSTRACER_ASSETS")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("assets/mascot"));
-        Self::with_dir(dir)
+        Self::with_dir(asset_root().join("mascot"))
     }
 
     fn with_dir(dir: PathBuf) -> Self {
@@ -346,6 +362,12 @@ impl App {
         self.toasts.push(Toast::new(message));
     }
 
+    pub fn push_error(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        tracing::error!("{message}");
+        self.toasts.push(Toast::new(message));
+    }
+
     pub fn quick_add_titles(&self) -> &[String] {
         &self.title_suggestions
     }
@@ -385,7 +407,7 @@ impl App {
                 self.quick_add.validation = None;
                 self.push_toast(format!("Added {title} to {category_name}"));
                 if let Err(e) = self.refresh() {
-                    self.push_toast(format!("Refresh failed: {e}"));
+                    self.push_error(format!("Refresh failed: {e}"));
                 }
                 let now = crate::scoring::streak(
                     &self.day_scores,
@@ -431,12 +453,12 @@ impl App {
             Ok(Some(e)) => e,
             Ok(None) => return,
             Err(e) => {
-                self.push_toast(format!("Delete failed: {e}"));
+                self.push_error(format!("Delete failed: {e}"));
                 return;
             }
         };
         if let Err(e) = self.db.delete_entry(id) {
-            self.push_toast(format!("Delete failed: {e}"));
+            self.push_error(format!("Delete failed: {e}"));
             return;
         }
         self.slide_ins.remove(&id);
@@ -444,7 +466,7 @@ impl App {
         self.toasts
             .push(Toast::new("Entry deleted").with_undo(Undo::RestoreEntry(entry)));
         if let Err(e) = self.refresh() {
-            self.push_toast(format!("Refresh failed: {e}"));
+            self.push_error(format!("Refresh failed: {e}"));
         }
         self.recompute_mood(false);
     }
@@ -502,11 +524,11 @@ impl App {
                 self.editing = None;
                 self.push_toast("Entry updated");
                 if let Err(e) = self.refresh() {
-                    self.push_toast(format!("Refresh failed: {e}"));
+                    self.push_error(format!("Refresh failed: {e}"));
                 }
                 self.recompute_mood(false);
             }
-            Err(e) => self.push_toast(format!("Update failed: {e}")),
+            Err(e) => self.push_error(format!("Update failed: {e}")),
         }
     }
 
@@ -516,11 +538,11 @@ impl App {
                 Ok(()) => {
                     self.push_toast("Entry restored");
                     if let Err(e) = self.refresh() {
-                        self.push_toast(format!("Refresh failed: {e}"));
+                        self.push_error(format!("Refresh failed: {e}"));
                     }
                     self.recompute_mood(false);
                 }
-                Err(e) => self.push_toast(format!("Undo failed: {e}")),
+                Err(e) => self.push_error(format!("Undo failed: {e}")),
             },
         }
     }
@@ -609,7 +631,7 @@ impl App {
                     self.push_toast("Dialogues reloaded");
                 }
             }
-            Err(e) => self.push_toast(format!("Dialogue reload failed: {e}")),
+            Err(e) => self.push_error(format!("Dialogue reload failed: {e}")),
         }
     }
 
@@ -630,7 +652,7 @@ impl App {
 
     pub fn save_config(&mut self) {
         if let Err(e) = self.config.save(&self.config_path) {
-            self.push_toast(format!("Config save failed: {e}"));
+            self.push_error(format!("Config save failed: {e}"));
         }
     }
 

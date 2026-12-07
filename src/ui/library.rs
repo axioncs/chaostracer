@@ -117,11 +117,11 @@ pub fn cycle_status(app: &mut App, id: i64) {
         return;
     };
     if let Err(e) = app.db.set_title_status(id, title.status.next()) {
-        app.push_toast(format!("Status update failed: {e}"));
+        app.push_error(format!("Status update failed: {e}"));
         return;
     }
     if let Err(e) = app.refresh() {
-        app.push_toast(format!("Refresh failed: {e}"));
+        app.push_error(format!("Refresh failed: {e}"));
     }
 }
 
@@ -165,7 +165,7 @@ pub fn merge_into(app: &mut App, from: i64, to: i64) {
         return;
     }
     if let Err(e) = app.db.merge_titles(from, to) {
-        app.push_toast(format!("Merge failed: {e}"));
+        app.push_error(format!("Merge failed: {e}"));
         return;
     }
     app.library.merge = None;
@@ -173,7 +173,7 @@ pub fn merge_into(app: &mut App, from: i64, to: i64) {
         app.library.detail = None;
     }
     if let Err(e) = app.refresh() {
-        app.push_toast(format!("Refresh failed: {e}"));
+        app.push_error(format!("Refresh failed: {e}"));
     }
     app.push_toast(format!("Merged into {}", b.name));
 }
@@ -185,7 +185,7 @@ pub fn delete_title(app: &mut App, id: i64) {
         .map(|v| v.len() as i64)
         .unwrap_or(0);
     if let Err(e) = app.db.delete_title(id) {
-        app.push_toast(format!("Delete failed: {e}"));
+        app.push_error(format!("Delete failed: {e}"));
         return;
     }
     app.library.delete = None;
@@ -193,7 +193,7 @@ pub fn delete_title(app: &mut App, id: i64) {
         app.library.detail = None;
     }
     if let Err(e) = app.refresh() {
-        app.push_toast(format!("Refresh failed: {e}"));
+        app.push_error(format!("Refresh failed: {e}"));
     }
     app.push_toast(format!("Title deleted · {count} entries removed"));
 }
