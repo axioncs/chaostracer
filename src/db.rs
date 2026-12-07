@@ -155,7 +155,7 @@ impl Db {
         &mut self.raw
     }
 
-    #[allow(dead_code)] // M4/M5.
+    #[allow(dead_code)] // used by export
     pub fn schema_version(&self) -> Result<i64> {
         let v: Option<String> = self
             .conn()
@@ -261,8 +261,6 @@ impl Db {
             .filter(|c| !c.archived)
             .collect())
     }
-
-    #[allow(dead_code)] // M4/M5.
     pub fn category(&self, id: i64) -> Result<Option<Category>> {
         Ok(self
             .conn()
@@ -274,8 +272,6 @@ impl Db {
             )
             .optional()?)
     }
-
-    #[allow(dead_code)] // M4/M5.
     pub fn insert_category(&self, c: Category) -> Result<i64> {
         check_name(&c.name)?;
         self.conn().execute(
@@ -293,8 +289,6 @@ impl Db {
         )?;
         Ok(self.conn().last_insert_rowid())
     }
-
-    #[allow(dead_code)] // M4/M5.
     pub fn update_category(&self, c: &Category) -> Result<()> {
         check_name(&c.name)?;
         #[cfg(test)]
@@ -315,8 +309,6 @@ impl Db {
         )?;
         ensure_rowcount(n, "update category")
     }
-
-    #[allow(dead_code)] // M4/M5.
     pub fn delete_category(&self, id: i64) -> Result<()> {
         let n = self
             .conn()
@@ -410,8 +402,6 @@ impl Db {
             )
             .optional()?)
     }
-
-    #[allow(dead_code)] // M4/M5.
     pub fn titles_with_stats(&self, category_id: i64) -> Result<Vec<TitleWithStats>> {
         let mut stmt = self.conn().prepare(
             "SELECT t.id, t.category_id, t.name, t.status,
@@ -463,8 +453,6 @@ impl Db {
         )?;
         Ok(self.conn().last_insert_rowid())
     }
-
-    #[allow(dead_code)] // M4/M5.
     pub fn rename_title(&self, id: i64, name: &str) -> Result<()> {
         check_name(name)?;
         let n = self.conn().execute(
@@ -473,8 +461,6 @@ impl Db {
         )?;
         ensure_rowcount(n, "rename title")
     }
-
-    #[allow(dead_code)] // M4/M5.
     pub fn set_title_status(&self, id: i64, status: TitleStatus) -> Result<()> {
         let n = self.conn().execute(
             "UPDATE titles SET status = ?2 WHERE id = ?1",
@@ -482,8 +468,6 @@ impl Db {
         )?;
         ensure_rowcount(n, "set title status")
     }
-
-    #[allow(dead_code)] // M4/M5.
     pub fn merge_titles(&self, from: i64, to: i64) -> Result<()> {
         if from == to {
             anyhow::bail!("cannot merge a title into itself");
@@ -498,8 +482,6 @@ impl Db {
         tx.commit()?;
         Ok(())
     }
-
-    #[allow(dead_code)] // M4/M5.
     pub fn delete_title(&self, id: i64) -> Result<()> {
         let n = self
             .conn()

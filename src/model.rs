@@ -24,8 +24,6 @@ impl TitleStatus {
             _ => TitleStatus::Ongoing,
         }
     }
-
-    #[allow(dead_code)] // M4/M5.
     pub fn next(self) -> Self {
         match self {
             TitleStatus::Ongoing => TitleStatus::Finished,
@@ -105,7 +103,6 @@ pub struct DayScore {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)] // M4/M5.
 pub struct TitleWithStats {
     pub title: Title,
     pub total_hours: f64,
