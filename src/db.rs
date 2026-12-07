@@ -65,8 +65,6 @@ const SEED_CATEGORIES: &[(&str, f64, Option<f64>, &str, &str)] = &[
     ("Game", 0.3, None, "#FBBF24", "▣"),
 ];
 
-pub const DEFAULT_DAILY_TARGET: f64 = 4.0;
-
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
     #[error("hours must be in (0, 24], got {0}")]
@@ -210,11 +208,6 @@ impl Db {
                 params![name, weight, cap, color, icon, i as i64],
             )?;
         }
-        tx.execute(
-            "INSERT INTO meta (key, value) VALUES ('daily_target', ?1)
-             ON CONFLICT(key) DO NOTHING",
-            params![DEFAULT_DAILY_TARGET.to_string()],
-        )?;
         tx.commit()?;
         Ok(())
     }
@@ -995,7 +988,7 @@ mod tests {
         db.insert_entry(d(2026, 11, 20), tc, 3.0, None).unwrap();
 
         let scores = db
-            .day_scores(d(2026, 11, 19), d(2026, 11, 21), DEFAULT_DAILY_TARGET)
+            .day_scores(d(2026, 11, 19), d(2026, 11, 21), 4.0)
             .unwrap();
         assert_eq!(scores.len(), 1);
         assert_eq!(scores[0].date, d(2026, 11, 20));
@@ -1003,6 +996,23 @@ mod tests {
             (scores[0].score - 75.0).abs() < 1e-9,
             "score {}",
             scores[0].score
+        );
+    }
+
+    #[test]
+    fn stale_daily_target_meta_is_ignored() {
+        let fresh = db();
+        assert_eq!(fresh.meta_get("daily_target").unwrap(), None);
+        fresh.meta_set("daily_target", "999").unwrap();
+        let cat = fresh.categories().unwrap()[0].id;
+        let t = fresh.ensure_title(cat, "Target").unwrap();
+        fresh.insert_entry(d(2026, 11, 20), t, 2.0, None).unwrap();
+        let scores = fresh
+            .day_scores(d(2026, 11, 20), d(2026, 11, 20), 4.0)
+            .unwrap();
+        assert!(
+            (scores[0].score - 50.0).abs() < 1e-9,
+            "config is the source of truth"
         );
     }
 
