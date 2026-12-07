@@ -575,6 +575,11 @@ impl App {
         self.recompute_mood(false);
     }
 
+    pub fn apply_theme(&mut self, ctx: &egui::Context) {
+        self.palette = Palette::default().with_accent(theme::hex(&self.config.accent));
+        ctx.set_style(theme::style(&self.palette, self.config.ui_scale as f32));
+    }
+
     pub fn save_config(&mut self) {
         if let Err(e) = self.config.save(&self.config_path) {
             self.push_toast(format!("Config save failed: {e}"));
@@ -882,6 +887,19 @@ mod tests {
         app.quick_add.hours = 1.0;
         assert!(app.submit_quick_add());
         assert!(app.stats_cache.is_none());
+    }
+
+    #[test]
+    fn apply_theme_rebuilds_palette_and_style() {
+        let mut app = test_app("theme");
+        app.config.accent = "#FF0000".into();
+        app.config.ui_scale = 1.5;
+        let ctx = egui::Context::default();
+        app.apply_theme(&ctx);
+        assert_eq!(app.palette.accent, egui::Color32::RED);
+        assert_eq!(app.palette.bg, crate::theme::hex("#0F1020"));
+        assert_eq!(ctx.style().visuals.hyperlink_color, egui::Color32::RED);
+        assert!((ctx.style().spacing.item_spacing.x - 12.0).abs() < 1e-6);
     }
 
     #[test]

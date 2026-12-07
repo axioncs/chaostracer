@@ -156,13 +156,13 @@ impl eframe::App for StartupApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.state.is_none() {
             match app::App::new(&self.db_path) {
-                Ok(a) => {
+                Ok(mut a) => {
                     let fonts = theme::load_fonts();
                     if fonts.embedded_nunito {
                         tracing::info!("Nunito fonts embedded");
                     }
                     ctx.set_fonts(fonts.ui);
-                    ctx.set_style(theme::style(&a.palette, a.config.ui_scale as f32));
+                    a.apply_theme(ctx);
                     self.state = Some(a);
                 }
                 Err(e) => {
