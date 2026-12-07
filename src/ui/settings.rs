@@ -24,6 +24,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     ui.separator();
     ui.label(egui::RichText::new("Mascot dev").strong());
+    ui.checkbox(&mut app.config.mascot_dev, "Show mood label on sprite");
     ui.horizontal_wrapped(|ui| {
         for m in [
             Mood::Sleepy,

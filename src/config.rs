@@ -15,6 +15,7 @@ pub struct Config {
     pub mascot_enabled: bool,
     pub mascot_size: f64,
     pub bubble_interval_secs: u64,
+    pub mascot_dev: bool,
 }
 
 impl Default for Config {
@@ -29,6 +30,7 @@ impl Default for Config {
             mascot_enabled: true,
             mascot_size: 1.0,
             bubble_interval_secs: 90,
+            mascot_dev: false,
         }
     }
 }
@@ -136,6 +138,7 @@ mod tests {
         assert_eq!(c.ema_alpha, 0.2);
         assert_eq!(c.accent, "#A78BFA");
         assert_eq!(c.bubble_interval_secs, 90);
+        assert!(!c.mascot_dev);
     }
 
     #[test]

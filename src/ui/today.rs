@@ -1,4 +1,4 @@
-use egui::{Color32, CornerRadius, Id, Rect, RichText, Stroke, Ui, Vec2};
+use egui::{Color32, CornerRadius, Id, Rect, RichText, Ui, Vec2};
 
 use crate::app::App;
 use crate::mascot::Mood;
@@ -178,7 +178,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         left.vertical(|ui| {
             theme::card_frame(&pal, ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Separator::default().spacing(0.0));
                     widgets::score_ring(ui, 200.0, app.today_score, &pal);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Daily score").strong().size(18.0));
@@ -211,13 +210,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             mascot_panel(app, ui);
         });
     });
-
-    ui.painter().rect_stroke(
-        ui.max_rect(),
-        CornerRadius::same(12),
-        Stroke::new(0.5_f32, pal.border),
-        egui::StrokeKind::Inside,
-    );
 }
 
 pub fn mascot_panel(app: &mut App, ui: &mut Ui) {
@@ -305,13 +297,15 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui) {
                 c,
             ));
         }
-        ui.painter().text(
-            rect.center_bottom() - Vec2::new(0.0, 6.0),
-            egui::Align2::CENTER_BOTTOM,
-            mood.key(),
-            egui::FontId::new(12.0, egui::FontFamily::Proportional),
-            pal.text_dim,
-        );
+        if app.config.mascot_dev {
+            ui.painter().text(
+                rect.center_bottom() - Vec2::new(0.0, 6.0),
+                egui::Align2::CENTER_BOTTOM,
+                mood.key(),
+                egui::FontId::new(12.0, egui::FontFamily::Proportional),
+                pal.text_dim,
+            );
+        }
         confetti.draw(ui.painter());
     });
     app.bubble = bubble;
