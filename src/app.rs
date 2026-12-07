@@ -143,6 +143,7 @@ impl Sprites {
 
 pub struct App {
     pub db: Db,
+    pub db_path: PathBuf,
     pub config: Config,
     pub config_path: PathBuf,
     pub palette: Palette,
@@ -201,6 +202,7 @@ impl App {
         }
         let mut app = Self {
             db,
+            db_path: db_path.to_path_buf(),
             config,
             config_path,
             palette,

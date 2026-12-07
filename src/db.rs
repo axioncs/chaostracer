@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -14,6 +15,7 @@ pub const SCHEMA_VERSION: i64 = 1;
 thread_local! {
     pub static QUERY_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub static UPDATE_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub static FAIL_IMPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -740,6 +742,233 @@ impl Db {
             .as_deref()
             .map(parse_date)
             .transpose()?)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportCategory {
+    pub name: String,
+    pub weight: f64,
+    pub daily_cap_h: Option<f64>,
+    pub color: String,
+    pub icon: String,
+    pub archived: bool,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportTitle {
+    pub category_name: String,
+    pub name: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportEntry {
+    pub date: NaiveDate,
+    pub category_name: String,
+    pub title_name: String,
+    pub hours: f64,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportPayload {
+    pub categories: Vec<ImportCategory>,
+    pub titles: Vec<ImportTitle>,
+    pub entries: Vec<ImportEntry>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImportMode {
+    #[default]
+    Merge,
+    Replace,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImportCounts {
+    pub categories: usize,
+    pub titles: usize,
+    pub entries: usize,
+    pub skipped_entries: usize,
+}
+
+pub fn entry_key(
+    date: NaiveDate,
+    category: &str,
+    title: &str,
+    hours: f64,
+    note: Option<&str>,
+) -> String {
+    format!(
+        "{}|{}|{}|{:016x}|{}",
+        date.format("%Y-%m-%d"),
+        category.trim().to_lowercase(),
+        title.trim().to_lowercase(),
+        hours.to_bits(),
+        note.unwrap_or("")
+    )
+}
+
+impl Db {
+    pub fn all_entry_rows(&self) -> Result<Vec<EntryRow>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT e.id, e.date, e.hours, e.note, e.created_at,
+                    t.id, t.name, t.status,
+                    c.id, c.name, c.color, c.icon, c.weight, c.daily_cap_h
+             FROM entries e
+             JOIN titles t    ON t.id = e.title_id
+             JOIN categories c ON c.id = t.category_id
+             ORDER BY e.date, e.created_at",
+        )?;
+        let rows = stmt.query_map([], row_entry_row)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn apply_import(&self, payload: &ImportPayload, mode: ImportMode) -> Result<ImportCounts> {
+        let tx = self.conn().unchecked_transaction()?;
+        let mut counts = ImportCounts::default();
+        if mode == ImportMode::Replace {
+            tx.execute("DELETE FROM entries", [])?;
+            tx.execute("DELETE FROM titles", [])?;
+            tx.execute("DELETE FROM categories", [])?;
+        }
+
+        let mut cat_ids: HashMap<String, i64> = HashMap::new();
+        if mode == ImportMode::Merge {
+            let mut stmt = tx.prepare("SELECT id, name FROM categories")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (id, name) = row?;
+                cat_ids.insert(name.to_lowercase(), id);
+            }
+        }
+        for c in &payload.categories {
+            let key = c.name.trim().to_lowercase();
+            if let std::collections::hash_map::Entry::Vacant(entry) = cat_ids.entry(key) {
+                tx.execute(
+                    "INSERT INTO categories (name, weight, daily_cap_h, color, icon, archived, sort_order)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![c.name, c.weight, c.daily_cap_h, c.color, c.icon, c.archived as i64, c.sort_order],
+                )?;
+                entry.insert(tx.last_insert_rowid());
+                counts.categories += 1;
+            }
+        }
+
+        let mut title_ids: HashMap<(String, String), i64> = HashMap::new();
+        if mode == ImportMode::Merge {
+            let mut stmt = tx.prepare(
+                "SELECT t.id, t.name, c.name FROM titles t JOIN categories c ON c.id = t.category_id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, name, cat) = row?;
+                title_ids.insert((cat.to_lowercase(), name.to_lowercase()), id);
+            }
+        }
+        for t in &payload.titles {
+            let cat = t.category_name.trim().to_lowercase();
+            let Some(&cid) = cat_ids.get(&cat) else {
+                anyhow::bail!(
+                    "unknown category '{}' for title '{}'",
+                    t.category_name,
+                    t.name
+                );
+            };
+            let key = (cat, t.name.trim().to_lowercase());
+            if let std::collections::hash_map::Entry::Vacant(entry) = title_ids.entry(key) {
+                tx.execute(
+                    "INSERT INTO titles (category_id, name, status) VALUES (?1, ?2, ?3)",
+                    params![cid, t.name, t.status],
+                )?;
+                entry.insert(tx.last_insert_rowid());
+                counts.titles += 1;
+            }
+        }
+
+        let mut seen: HashSet<String> = HashSet::new();
+        if mode == ImportMode::Merge {
+            let mut stmt = tx.prepare(
+                "SELECT t.name, c.name, e.date, e.hours, e.note FROM entries e
+                 JOIN titles t ON t.id = e.title_id
+                 JOIN categories c ON c.id = t.category_id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (title, cat, date, hours, note) = row?;
+                seen.insert(entry_key(
+                    parse_date(&date)?,
+                    &cat,
+                    &title,
+                    hours,
+                    note.as_deref(),
+                ));
+            }
+        }
+        for e in &payload.entries {
+            let key = entry_key(
+                e.date,
+                &e.category_name,
+                &e.title_name,
+                e.hours,
+                e.note.as_deref(),
+            );
+            if seen.contains(&key) {
+                counts.skipped_entries += 1;
+                continue;
+            }
+            let lookup = (
+                e.category_name.trim().to_lowercase(),
+                e.title_name.trim().to_lowercase(),
+            );
+            let Some(&tid) = title_ids.get(&lookup) else {
+                anyhow::bail!(
+                    "unknown title '{}' in category '{}'",
+                    e.title_name,
+                    e.category_name
+                );
+            };
+            tx.execute(
+                "INSERT INTO entries (date, title_id, hours, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![e.date.format("%Y-%m-%d").to_string(), tid, e.hours, e.note, now_rfc3339()],
+            )?;
+            seen.insert(key);
+            counts.entries += 1;
+        }
+
+        #[cfg(test)]
+        if FAIL_IMPORT.with(|c| c.replace(false)) {
+            anyhow::bail!("injected import failure");
+        }
+        tx.commit()?;
+        Ok(counts)
+    }
+
+    pub fn reset_all(&mut self) -> Result<()> {
+        let tx = self.conn_mut().transaction()?;
+        tx.execute_batch(
+            "DELETE FROM entries; DELETE FROM titles; DELETE FROM categories;
+             DELETE FROM meta WHERE key <> 'schema_version';",
+        )?;
+        tx.commit()?;
+        self.seed()?;
+        Ok(())
     }
 }
 
