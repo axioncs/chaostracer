@@ -439,13 +439,17 @@ pub fn apply(app: &mut App, file: &ExportFile, run: &DryRun) -> Result<ImportCou
     Ok(counts)
 }
 
+pub fn backup_path(dir: &Path, now: chrono::DateTime<Local>) -> PathBuf {
+    dir.join(format!(
+        "chaostracer-backup-{}.json",
+        now.format("%Y%m%d-%H%M%S")
+    ))
+}
+
 pub fn reset_with_backup(app: &mut App) -> Result<PathBuf> {
     let dir = app_data_dir(app);
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    let backup = dir.join(format!(
-        "chaostracer-backup-{}.json",
-        Local::now().format("%Y%m%d")
-    ));
+    let backup = backup_path(&dir, Local::now());
     write_json(&app.db, &app.config, &backup)?;
     app.db.reset_all()?;
     after_change(app);
@@ -456,6 +460,21 @@ pub fn reset_with_backup(app: &mut App) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_names_include_time() {
+        let dir = std::env::temp_dir().join(format!("ct-backup-name-{}", std::process::id()));
+        let base = chrono::DateTime::from_timestamp(1_800_000_000, 0)
+            .unwrap()
+            .with_timezone(&Local);
+        let first = backup_path(&dir, base);
+        let second = backup_path(&dir, base + chrono::Duration::seconds(1));
+        assert_eq!(
+            first.file_name().unwrap().to_string_lossy(),
+            format!("chaostracer-backup-{}.json", base.format("%Y%m%d-%H%M%S"))
+        );
+        assert_ne!(first, second, "same-day resets must not share a name");
+    }
 
     #[test]
     fn csv_quoting_and_formula_guard() {

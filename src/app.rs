@@ -675,7 +675,7 @@ impl App {
                 self.screen = screen;
             }
         }
-        if ctx.input(|i| i.key_pressed(Key::Z)) {
+        if ctx.input(|i| i.key_pressed(Key::Z)) && !ctx.wants_keyboard_input() {
             if let Some(entry) = self.last_delete.take() {
                 self.apply_undo(Undo::RestoreEntry(entry));
             }
@@ -707,7 +707,7 @@ impl App {
         }
         let focused = ctx.input(|i| i.focused);
         let cadence = if self.wants_idle_animation(focused) {
-            Duration::from_millis(50)
+            Duration::from_millis(33)
         } else {
             Duration::from_secs(1)
         };
