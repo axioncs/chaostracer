@@ -34,7 +34,7 @@ the binary with the Wayland/X11 libraries it needs. Asset lookup order is
 Keyboard shortcuts: `Ctrl+N` focuses quick-add, `Ctrl+1`..`Ctrl+4` switch
 screens, `Ctrl+Z` restores the last deleted entry.
 
-Mini window size is 960x640. Below 1100 px wide the mascot panel switches to a
+Minimum window size is 960x640. Below 1100 px wide the mascot panel switches to a
 compact layout.
 
 ## Files
@@ -56,6 +56,9 @@ present. Optional `*_talk.png` variants alternate with the normal frame while
 the speech bubble is typing (~140 ms). Missing files fall back to a labeled
 placeholder; the app never panics on absent art.
 
+The art in `assets/mascot` is licensed separately from the code: all rights
+reserved by the repository owner unless noted.
+
 ## Credits
 
 - UI font: Nunito, Copyright 2014 The Nunito Project Authors, licensed under
@@ -70,3 +73,9 @@ array. Placeholders: `{hours}`, `{title}`, `{category}`, `{score}`, `{streak}`.
 Event keys are generic (`on_log_high_weight`, `on_log_low_weight` and their
 `_low_score` variants, `on_streak`, `on_idle`, `on_first_launch`). Copy the
 embedded default into the config dir and use **Reload dialogues** in Settings.
+
+## License
+
+The code is released under the MIT License (`LICENSE`). Bundled Nunito fonts
+are under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`). Mascot art is
+licensed separately; see the note above.
