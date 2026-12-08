@@ -556,13 +556,20 @@ impl App {
         match undo {
             Undo::RestoreEntry(e) => match self.db.restore_entry(&e) {
                 Ok(()) => {
+                    if self
+                        .last_delete
+                        .as_ref()
+                        .is_some_and(|last| last.id == e.id)
+                    {
+                        self.last_delete = None;
+                    }
                     self.push_toast("Entry restored");
                     if let Err(e) = self.refresh() {
                         self.push_error(format!("Refresh failed: {e}"));
                     }
                     self.recompute_mood(false);
                 }
-                Err(e) => self.push_error(format!("Undo failed: {e}")),
+                Err(_) => self.push_toast("Nothing to restore"),
             },
         }
     }
@@ -696,7 +703,7 @@ impl App {
             }
         }
         if ctx.input(|i| i.key_pressed(Key::Z)) && !ctx.wants_keyboard_input() {
-            if let Some(entry) = self.last_delete.take() {
+            if let Some(entry) = self.last_delete.clone() {
                 self.apply_undo(Undo::RestoreEntry(entry));
             }
         }
@@ -1027,6 +1034,26 @@ mod tests {
             .get_frame(&ctx, Mood::Happy, Frame::Normal)
             .is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undo_restores_once_then_reports_nothing_to_restore() {
+        let mut app = test_app("undo-once");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Undo once").unwrap();
+        let id = app.db.insert_entry(app.today(), title, 2.0, None).unwrap();
+        app.refresh().unwrap();
+        app.delete_entry(id);
+        assert_eq!(app.entry_count, 0);
+        let pending = app.last_delete.clone().expect("delete records undo");
+
+        app.apply_undo(Undo::RestoreEntry(pending.clone()));
+        assert_eq!(app.entry_count, 1);
+        assert!(app.last_delete.is_none());
+
+        app.apply_undo(Undo::RestoreEntry(pending));
+        assert_eq!(app.entry_count, 1);
+        assert!(app.toasts.iter().any(|t| t.message == "Nothing to restore"));
     }
 
     #[test]
