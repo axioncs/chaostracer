@@ -225,8 +225,14 @@ pub fn validate(file: &ExportFile) -> Result<()> {
                 bail!("category '{}' cap must be within (0, 24]", c.name);
             }
         }
-        if c.color.trim().is_empty() || c.icon.trim().is_empty() {
-            bail!("category '{}' needs a colour and icon", c.name);
+        if !crate::theme::is_valid_hex(c.color.trim()) {
+            bail!("category '{}' has an invalid colour", c.name);
+        }
+        if c.icon.trim().is_empty()
+            || c.icon.chars().count() > 4
+            || c.icon.chars().any(char::is_control)
+        {
+            bail!("category '{}' has an invalid icon", c.name);
         }
     }
     let mut titles = HashSet::new();

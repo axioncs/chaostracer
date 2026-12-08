@@ -54,8 +54,21 @@ impl Palette {
     }
 }
 
+pub fn is_valid_hex(s: &str) -> bool {
+    let Some(t) = s.strip_prefix('#') else {
+        return false;
+    };
+    if !t.is_ascii() {
+        return false;
+    }
+    matches!(t.len(), 3 | 6) && t.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub fn hex(s: &str) -> Color32 {
     let t = s.trim().strip_prefix('#').unwrap_or(s.trim());
+    if !t.is_ascii() {
+        return Color32::MAGENTA;
+    }
     let expand = |c: char| c.to_digit(16);
     match t.len() {
         6 => {
@@ -257,6 +270,17 @@ mod tests {
         assert_eq!(hex("0F1020"), Color32::from_rgb(0x0F, 0x10, 0x20));
         assert_eq!(hex("#FFF"), Color32::from_rgb(0xFF, 0xFF, 0xFF));
         assert_eq!(hex("#000"), Color32::from_rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn hex_never_panics_on_multibyte_input() {
+        assert_eq!(hex("ééé"), Color32::MAGENTA);
+        assert_eq!(hex("#tttttt"), Color32::MAGENTA);
+        assert!(is_valid_hex("#A78BFA"));
+        assert!(is_valid_hex("#abc"));
+        assert!(!is_valid_hex("A78BFA"));
+        assert!(!is_valid_hex("#12345"));
+        assert!(!is_valid_hex("#ééé"));
     }
 
     #[test]

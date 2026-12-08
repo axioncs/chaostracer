@@ -57,6 +57,9 @@ impl Config {
         }
         self.mascot_size = self.mascot_size.clamp(0.25, 4.0);
         self.bubble_interval_secs = self.bubble_interval_secs.clamp(10, 3600);
+        if !crate::theme::is_valid_hex(&self.accent) {
+            self.accent = Config::default().accent;
+        }
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -190,6 +193,14 @@ mod tests {
         assert!(bak.exists(), "corrupt config should be moved aside");
         let _ = std::fs::remove_file(&p);
         let _ = std::fs::remove_file(&bak);
+    }
+
+    #[test]
+    fn invalid_accent_falls_back_to_default() {
+        let p = tmp("bad-accent");
+        std::fs::write(&p, "accent = \"not-a-colour\"\n").unwrap();
+        assert_eq!(Config::load(&p).unwrap().accent, "#A78BFA");
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

@@ -1424,6 +1424,24 @@ mod tests {
     }
 
     #[test]
+    fn import_rejects_bad_colour_without_writing() {
+        let app = test_app("bad-colour");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Colour").unwrap();
+        app.db.insert_entry(app.today(), title, 1.0, None).unwrap();
+        let dir = exp_dir("bad-colour");
+        let path = exp_file(&app, &dir, "base.json");
+        let mut file: crate::export::ExportFile =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        file.categories[0].color = "not-a-colour".to_string();
+        let bad = dir.join("bad.json");
+        std::fs::write(&bad, serde_json::to_string(&file).unwrap()).unwrap();
+        let before = app.db.entry_count().unwrap();
+        assert!(crate::export::load(&bad).is_err());
+        assert_eq!(app.db.entry_count().unwrap(), before);
+    }
+
+    #[test]
     fn dry_run_counts_match_applied_import() {
         let mut app = test_app("dryrun");
         let cat = app.db.categories().unwrap()[0].id;
