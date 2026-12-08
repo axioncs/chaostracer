@@ -56,6 +56,13 @@ present. Optional `*_talk.png` variants alternate with the normal frame while
 the speech bubble is typing (~140 ms). Missing files fall back to a labeled
 placeholder; the app never panics on absent art.
 
+## Credits
+
+- UI font: Nunito, Copyright 2014 The Nunito Project Authors, licensed under
+  the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`).
+- GUI framework: egui/eframe by Emil Ernerfeldt and contributors
+  (MIT/Apache-2.0).
+
 ## Dialogues
 
 `dialogues.toml` uses `[mood.<key>]` and `[event.<key>]` tables with a `lines`
