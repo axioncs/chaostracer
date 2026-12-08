@@ -143,6 +143,15 @@ fn quick_add(app: &mut App, ui: &mut Ui) {
                 egui_extras::DatePickerButton::new(&mut app.quick_add.date)
                     .id_salt("quick-add-date"),
             );
+            if app.quick_add.date != app.today() {
+                ui.label(
+                    RichText::new(format!(
+                        "logging for {}",
+                        app.quick_add.date.format("%b %-d")
+                    ))
+                    .color(pal.warn),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Clear").clicked() {
                     app.clear_quick_add();

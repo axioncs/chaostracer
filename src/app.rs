@@ -160,6 +160,7 @@ impl Sprites {
 pub struct App {
     pub db: Db,
     pub db_path: PathBuf,
+    pub current_day: NaiveDate,
     pub config: Config,
     pub config_path: PathBuf,
     pub palette: Palette,
@@ -220,6 +221,7 @@ impl App {
         let mut app = Self {
             db,
             db_path: db_path.to_path_buf(),
+            current_day: Local::now().date_naive(),
             config,
             config_path,
             palette,
@@ -355,7 +357,25 @@ impl App {
     }
 
     pub fn today(&self) -> NaiveDate {
-        Local::now().date_naive()
+        self.current_day
+    }
+
+    pub fn check_day_rollover(&mut self, now: NaiveDate) {
+        if now == self.current_day {
+            return;
+        }
+        let previous = self.current_day;
+        self.current_day = now;
+        if self.quick_add.date == previous {
+            self.quick_add.date = now;
+        }
+        if let Err(e) = self.refresh() {
+            self.push_error(format!("Refresh failed: {e}"));
+        }
+        self.stats_cache = None;
+        self.day_detail = None;
+        self.day_detail_entries.clear();
+        self.recompute_mood(false);
     }
 
     pub fn push_toast(&mut self, message: impl Into<String>) {
@@ -683,6 +703,7 @@ impl App {
     }
 
     fn tick_animation(&mut self, ctx: &egui::Context) {
+        self.check_day_rollover(Local::now().date_naive());
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
         self.anim.tick(dt);
         self.confetti.tick(dt);
@@ -1006,6 +1027,36 @@ mod tests {
             .get_frame(&ctx, Mood::Happy, Frame::Normal)
             .is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn day_rollover_refreshes_today_and_moves_quick_add_date() {
+        let mut app = test_app("rollover");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Rollover").unwrap();
+        let today = app.today();
+        app.db.insert_entry(today, title, 2.0, None).unwrap();
+        app.refresh().unwrap();
+        assert_eq!(app.today_entries.len(), 1);
+        app.quick_add.date = today;
+
+        let tomorrow = today + chrono::Duration::days(1);
+        app.check_day_rollover(tomorrow);
+        assert_eq!(app.current_day, tomorrow);
+        assert!(app.today_entries.is_empty());
+        assert!((app.today_score).abs() < 1e-9);
+        assert_eq!(app.quick_add.date, tomorrow);
+        assert!(app.stats_cache.is_none());
+        assert!(app.day_detail.is_none());
+
+        let backfill = today - chrono::Duration::days(5);
+        app.quick_add.date = backfill;
+        let later = tomorrow + chrono::Duration::days(1);
+        app.check_day_rollover(later);
+        assert_eq!(
+            app.quick_add.date, backfill,
+            "explicit backfill must be kept"
+        );
     }
 
     #[test]
