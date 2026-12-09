@@ -656,7 +656,7 @@ fn mascot_tab(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
             ui,
             &pal,
             "Bubble interval (s)",
-            "How often the mascot speaks when idle.",
+            "How often the mascot's mood line changes.",
             |ui| {
                 let resp = ui.add(
                     egui::DragValue::new(&mut app.config.bubble_interval_secs).range(10..=3600),

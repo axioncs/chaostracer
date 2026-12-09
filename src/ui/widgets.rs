@@ -693,6 +693,7 @@ pub struct BubbleState {
     pub text: String,
     pub started: Instant,
     pub skipped: bool,
+    pub persistent: bool,
 }
 
 impl BubbleState {
@@ -701,11 +702,19 @@ impl BubbleState {
             text: text.into(),
             started: Instant::now(),
             skipped: false,
+            persistent: false,
+        }
+    }
+
+    pub fn mood_line(text: impl Into<String>) -> Self {
+        Self {
+            persistent: true,
+            ..Self::new(text)
         }
     }
 
     pub fn expired(&self) -> bool {
-        self.started.elapsed() >= Duration::from_secs(6)
+        !self.persistent && self.started.elapsed() >= Duration::from_secs(6)
     }
 }
 

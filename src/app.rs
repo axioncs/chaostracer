@@ -325,6 +325,7 @@ impl App {
         };
         app.refresh()?;
         app.recompute_mood(false);
+        app.show_mood_line();
         if first_launch {
             app.speak_event("on_first_launch");
         }
@@ -659,6 +660,16 @@ impl App {
         }
     }
 
+    fn show_mood_line(&mut self) {
+        if !self.config.mascot_enabled {
+            self.bubble = None;
+            return;
+        }
+        let vars = self.vars();
+        let line = self.pick_line(None, &vars);
+        self.bubble = line.map(BubbleState::mood_line);
+    }
+
     fn vars(&self) -> Vars {
         let streak =
             crate::scoring::streak(&self.day_scores, self.today(), self.config.streak_threshold);
@@ -688,7 +699,8 @@ impl App {
         let mood = self
             .forced_mood
             .unwrap_or_else(|| mascot::mood_for(self.today_score, hour, has_entries, new_record));
-        if mood != self.mood {
+        let changed = mood != self.mood;
+        if changed {
             self.prev_mood = Some(self.mood);
             self.anim.set_mood(mood);
             if mood == Mood::Ecstatic {
@@ -696,6 +708,10 @@ impl App {
             }
         }
         self.mood = mood;
+        if changed && self.bubble.as_ref().is_none_or(|b| b.persistent) {
+            self.show_mood_line();
+            self.last_bubble = Instant::now();
+        }
     }
 
     pub fn reload_dialogues(&mut self) {
@@ -718,6 +734,9 @@ impl App {
                     self.push_toast("Dialogues reloaded; some moods have no lines");
                 } else {
                     self.push_toast("Dialogues reloaded");
+                }
+                if self.bubble.as_ref().is_none_or(|b| b.persistent) {
+                    self.show_mood_line();
                 }
             }
             Err(e) => self.push_error(format!("Dialogue reload failed: {e}")),
@@ -821,19 +840,30 @@ impl App {
             && self.anim.crossfade() >= 1.0;
         let mut rnd = || rand::rng().random::<f32>();
         self.anim.update_blink(can_blink, &mut rnd);
+        if self.config.mascot_enabled && self.bubble.is_none() {
+            self.show_mood_line();
+            if self.bubble.is_some() {
+                self.last_bubble = Instant::now();
+            }
+        }
+        let showing_mood = self.bubble.as_ref().is_none_or(|b| b.persistent);
         if self.config.mascot_enabled
-            && self.bubble.is_none()
+            && showing_mood
             && self.last_bubble.elapsed() >= Duration::from_secs(self.config.bubble_interval_secs)
         {
             self.last_bubble = Instant::now();
-            self.speak_event("on_idle");
+            self.show_mood_line();
         }
         if self.bubble.as_ref().is_some_and(|b| b.expired()) {
-            self.bubble = None;
+            self.show_mood_line();
             self.last_bubble = Instant::now();
         }
         let focused = ctx.input(|i| i.focused);
-        let still = self.config.reduce_motion && self.bubble.is_none();
+        let still = self.config.reduce_motion
+            && self
+                .bubble
+                .as_ref()
+                .is_none_or(|b| b.persistent && b.skipped);
         let cadence = if self.wants_idle_animation(focused) && !still {
             // Full frame rate only while a one-shot animation (blink, squash,
             // fade, shake) is running; the idle bob is fine at ~30 fps.
@@ -1125,6 +1155,37 @@ mod tests {
         let mut other = test_app("idle-screen");
         other.screen = Screen::Settings;
         assert!(!other.wants_idle_animation(true));
+    }
+
+    #[test]
+    fn mood_line_is_always_shown_and_follows_mood() {
+        fn filled(mood_key: &str, vars: &Vars) -> Vec<String> {
+            let doc: toml::Value = toml::from_str(crate::mascot::default_dialogues()).unwrap();
+            doc["mood"][mood_key]["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| crate::mascot::fill(l.as_str().unwrap(), vars))
+                .collect()
+        }
+        let mut app = test_app("mood-line");
+        app.dialogue = DialoguePicker::from_toml(default_dialogues()).unwrap();
+        app.bubble = None;
+        app.show_mood_line();
+        let b = app.bubble.as_ref().expect("mood line shown");
+        assert!(b.persistent);
+        let start_key = app.mood.key();
+        assert!(
+            filled(start_key, &app.vars()).contains(&b.text),
+            "{}",
+            b.text
+        );
+        app.force_mood(Mood::Angry);
+        let b = app.bubble.as_ref().expect("mood line after change");
+        assert!(b.persistent);
+        assert!(filled("angry", &app.vars()).contains(&b.text), "{}", b.text);
+        app.speak_event("on_streak");
+        assert!(!app.bubble.as_ref().unwrap().persistent);
     }
 
     #[test]
