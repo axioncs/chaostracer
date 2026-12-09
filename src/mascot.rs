@@ -22,6 +22,8 @@ impl Mood {
     }
 }
 
+/// `Blink` is only a sprite-file selector (`*_blink.png`). It is drawn as an
+/// overlay on top of the base frame, never swapped in for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Frame {
     Normal,
@@ -29,16 +31,8 @@ pub enum Frame {
     Talk,
 }
 
-pub fn select_frame(
-    has_blink: bool,
-    has_talk: bool,
-    blink_progress: f32,
-    typing: bool,
-    time: f32,
-) -> Frame {
-    if has_blink && blink_progress < 1.0 {
-        return Frame::Blink;
-    }
+/// Base frame: `Talk` alternates with `Normal` while the bubble is typing.
+pub fn select_frame(has_talk: bool, typing: bool, time: f32) -> Frame {
     if has_talk && typing && ((time.max(0.0) / 0.14) as u32) % 2 == 0 {
         return Frame::Talk;
     }
@@ -248,13 +242,35 @@ impl Default for DialoguePicker {
     }
 }
 
+/// Total length of a normal blink in seconds (close, short hold, open).
+const BLINK_LEN: f32 = 0.16;
+/// Sleepy mascot blinks slower.
+const BLINK_LEN_SLOW: f32 = 0.30;
+/// Envelope split as fractions of the blink: ~50 ms close, ~20 ms hold, ~90 ms open.
+const BLINK_CLOSE_END: f32 = 5.0 / 16.0;
+const BLINK_HOLD_END: f32 = 7.0 / 16.0;
+/// Seconds of animation time before the very first blink.
+const FIRST_BLINK_AT: f32 = 3.0;
+/// Gap range between blinks: MIN + rand * SPAN seconds.
+const BLINK_GAP_MIN: f32 = 2.5;
+const BLINK_GAP_SPAN: f32 = 3.5;
+/// Chance that a blink is followed by a quick second one.
+const DOUBLE_BLINK_CHANCE: f32 = 0.15;
+const DOUBLE_BLINK_GAP: f32 = 0.12;
+/// Vertical squash at full lid closure when no `*_blink.png` art exists.
+const FALLBACK_BLINK_SQUASH: f32 = 0.02;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MascotAnim {
     pub time: f32,
     pub squash: f32,
     pub shake: f32,
     pub fade: f32,
+    /// Blink progress 0..1; 1.0 means not blinking.
     pub blink: f32,
+    blink_len: f32,
+    next_blink: f32,
+    second_blink: bool,
     pub mood: Option<Mood>,
 }
 
@@ -266,6 +282,9 @@ impl Default for MascotAnim {
             shake: 1.0,
             fade: 1.0,
             blink: 1.0,
+            blink_len: BLINK_LEN,
+            next_blink: FIRST_BLINK_AT,
+            second_blink: false,
             mood: None,
         }
     }
@@ -283,11 +302,33 @@ impl MascotAnim {
 
     pub fn new_record(&mut self) {
         self.squash = 0.0;
-        self.blink = 0.0;
+        self.start_blink(false);
     }
 
-    pub fn blink_now(&mut self) {
+    pub fn start_blink(&mut self, slow: bool) {
         self.blink = 0.0;
+        self.blink_len = if slow { BLINK_LEN_SLOW } else { BLINK_LEN };
+    }
+
+    /// Starts the next blink when it is due and `allowed` (not talking, not
+    /// crossfading). Gaps are randomised; sometimes a quick double blink.
+    /// `rnd` returns a value in 0..1.
+    pub fn update_blink(&mut self, allowed: bool, rnd: &mut impl FnMut() -> f32) {
+        if self.blink < 1.0 || !allowed || self.time < self.next_blink {
+            return;
+        }
+        let slow = self.mood == Some(Mood::Sleepy);
+        let second = self.second_blink;
+        self.start_blink(slow);
+        if second {
+            self.second_blink = false;
+            self.next_blink = self.time + BLINK_GAP_MIN + rnd() * BLINK_GAP_SPAN;
+        } else if rnd() < DOUBLE_BLINK_CHANCE {
+            self.second_blink = true;
+            self.next_blink = self.time + self.blink_len + DOUBLE_BLINK_GAP;
+        } else {
+            self.next_blink = self.time + BLINK_GAP_MIN + rnd() * BLINK_GAP_SPAN;
+        }
     }
 
     pub fn on_log(&mut self, mood: Mood) {
@@ -302,7 +343,12 @@ impl MascotAnim {
         self.squash = (self.squash + dt / 0.4).min(1.0);
         self.shake = (self.shake + dt / 0.3).min(1.0);
         self.fade = (self.fade + dt / 0.25).min(1.0);
-        self.blink = (self.blink + dt / 0.16).min(1.0);
+        self.blink = (self.blink + dt / self.blink_len.max(0.05)).min(1.0);
+    }
+
+    /// True while any one-shot animation is still running.
+    pub fn is_animating(&self) -> bool {
+        self.squash < 1.0 || self.shake < 1.0 || self.fade < 1.0 || self.blink < 1.0
     }
 
     pub fn bob(&self) -> f32 {
@@ -339,12 +385,26 @@ impl MascotAnim {
         self.fade.clamp(0.0, 1.0)
     }
 
-    pub fn blink_scale(&self) -> f32 {
-        if self.blink >= 1.0 {
+    /// Eyelid closure 0..1: smooth close, short hold, ease-out open.
+    pub fn blink_amount(&self) -> f32 {
+        let p = self.blink;
+        if p >= 1.0 {
+            return 0.0;
+        }
+        if p < BLINK_CLOSE_END {
+            let t = p / BLINK_CLOSE_END;
+            t * t * (3.0 - 2.0 * t)
+        } else if p < BLINK_HOLD_END {
             1.0
         } else {
-            1.0 - (self.blink * std::f32::consts::PI).sin() * 0.14
+            let t = (p - BLINK_HOLD_END) / (1.0 - BLINK_HOLD_END);
+            (1.0 - t) * (1.0 - t)
         }
+    }
+
+    /// Fallback when there is no blink art: a barely visible vertical squash.
+    pub fn blink_scale(&self) -> f32 {
+        1.0 - self.blink_amount() * FALLBACK_BLINK_SQUASH
     }
 }
 
@@ -369,16 +429,13 @@ lines = ["low"]
 
     #[test]
     fn frame_selection() {
-        assert_eq!(select_frame(false, false, 0.0, true, 0.0), Frame::Normal);
-        assert_eq!(select_frame(false, true, 1.0, false, 0.0), Frame::Normal);
-        assert_eq!(select_frame(false, true, 1.0, true, 0.0), Frame::Talk);
-        assert_eq!(select_frame(false, true, 1.0, true, 0.14), Frame::Normal);
-        assert_eq!(select_frame(false, true, 1.0, true, 0.28), Frame::Talk);
-        assert_eq!(select_frame(true, false, 0.5, false, 0.0), Frame::Blink);
-        assert_eq!(select_frame(true, false, 1.0, false, 0.0), Frame::Normal);
-        assert_eq!(select_frame(true, true, 0.2, true, 0.0), Frame::Blink);
-        assert_eq!(select_frame(true, true, 1.0, true, -1.0), Frame::Talk);
-        assert_eq!(select_frame(false, true, 1.0, true, -1.0), Frame::Talk);
+        assert_eq!(select_frame(false, true, 0.0), Frame::Normal);
+        assert_eq!(select_frame(true, false, 0.0), Frame::Normal);
+        assert_eq!(select_frame(true, true, 0.0), Frame::Talk);
+        assert_eq!(select_frame(true, true, 0.14), Frame::Normal);
+        assert_eq!(select_frame(true, true, 0.28), Frame::Talk);
+        assert_eq!(select_frame(true, true, -1.0), Frame::Talk);
+        assert_eq!(select_frame(false, true, -1.0), Frame::Normal);
     }
 
     #[test]
@@ -571,14 +628,76 @@ lines = ["low"]
     }
 
     #[test]
-    fn blink_squashes_vertically() {
+    fn blink_envelope_closes_holds_and_opens() {
         let mut a = MascotAnim::default();
+        assert_eq!(a.blink_amount(), 0.0);
         assert_eq!(a.blink_scale(), 1.0);
+        a.start_blink(false);
+        assert_eq!(a.blink_amount(), 0.0);
+        a.tick(0.03);
+        let closing = a.blink_amount();
+        assert!(closing > 0.0 && closing < 1.0, "closing {closing}");
+        a.tick(0.03);
+        assert!((a.blink_amount() - 1.0).abs() < 1e-6, "hold");
+        assert!(a.blink_scale() < 1.0 && a.blink_scale() >= 0.97);
+        a.tick(0.05);
+        let opening = a.blink_amount();
+        assert!(opening > 0.0 && opening < 1.0, "opening {opening}");
+        a.tick(0.1);
+        assert_eq!(a.blink_amount(), 0.0);
+        assert_eq!(a.blink_scale(), 1.0);
+    }
+
+    #[test]
+    fn blink_scheduling_is_gated_and_randomised() {
+        let mut a = MascotAnim::default();
+        let mut rnd = || 0.5_f32;
+        a.update_blink(true, &mut rnd);
+        assert_eq!(a.blink, 1.0, "too early for the first blink");
+        a.tick(3.5);
+        a.update_blink(false, &mut rnd);
+        assert_eq!(a.blink, 1.0, "gated while talking or crossfading");
+        a.update_blink(true, &mut rnd);
+        assert!(a.blink < 1.0);
+        assert!((a.next_blink - a.time - 4.25).abs() < 1e-5);
+        let before = a.next_blink;
+        a.update_blink(true, &mut rnd);
+        assert_eq!(a.next_blink, before, "no restart mid-blink");
+    }
+
+    #[test]
+    fn occasional_double_blink() {
+        let mut a = MascotAnim::default();
+        a.tick(3.5);
+        let mut seq = [0.0_f32].into_iter();
+        let mut rnd = || seq.next().unwrap_or(0.5_f32);
+        a.update_blink(true, &mut rnd);
+        assert!(a.second_blink, "low roll schedules a second blink");
+        a.tick(0.5);
+        assert_eq!(a.blink, 1.0);
+        a.update_blink(true, &mut rnd);
+        assert!(a.blink < 1.0, "second blink follows after the gap");
+        assert!(!a.second_blink);
+    }
+
+    #[test]
+    fn sleepy_blinks_are_slower() {
+        let mut a = MascotAnim::default();
+        a.set_mood(Mood::Sleepy);
+        a.tick(3.5);
+        let mut rnd = || 0.5_f32;
+        a.update_blink(true, &mut rnd);
+        assert!(a.blink < 1.0);
+        assert!(a.blink_len > BLINK_LEN);
+    }
+
+    #[test]
+    fn new_record_triggers_celebration_blink() {
+        let mut a = MascotAnim::default();
         a.new_record();
-        a.tick(0.08);
-        assert!(a.blink_scale() < 1.0);
-        a.tick(0.08);
-        assert_eq!(a.blink_scale(), 1.0);
+        assert!(a.blink < 1.0);
+        assert!(a.squash < 1.0);
+        assert!(a.is_animating());
     }
 
     #[test]

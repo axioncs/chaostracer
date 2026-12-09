@@ -256,6 +256,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
 }
 
+/// Draws one sprite texture stretched over `rect` with the given opacity.
+fn put_sprite(ui: &mut Ui, rect: Rect, tex: &egui::TextureHandle, alpha: u8) {
+    ui.put(
+        rect,
+        egui::Image::from_texture(egui::load::SizedTexture::from_handle(tex))
+            .fit_to_exact_size(rect.size())
+            .tint(Color32::from_white_alpha(alpha)),
+    );
+}
+
 pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
     if !app.config.mascot_enabled {
         ui.label(egui::RichText::new("Mascot off").color(app.palette.text_dim));
@@ -271,22 +281,17 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
     let (sx, sy) = app.anim.scale();
     let mut bubble = app.bubble.take();
     let typing = bubble.as_ref().is_some_and(|b| !b.skipped);
-    let blink_tex = app.sprites.get_frame(ui.ctx(), mood, Frame::Blink);
     let talk_tex = app.sprites.get_frame(ui.ctx(), mood, Frame::Talk);
-    let frame = crate::mascot::select_frame(
-        blink_tex.is_some(),
-        talk_tex.is_some(),
-        app.anim.blink,
-        typing,
-        app.anim.time,
-    );
+    let blink_tex = app.sprites.get_frame(ui.ctx(), mood, Frame::Blink);
+    let frame = crate::mascot::select_frame(talk_tex.is_some(), typing, app.anim.time);
     let tex = match frame {
-        Frame::Blink => blink_tex,
         Frame::Talk => talk_tex,
-        Frame::Normal => app.sprites.get_frame(ui.ctx(), mood, Frame::Normal),
+        _ => app.sprites.get_frame(ui.ctx(), mood, Frame::Normal),
     };
     let prev_tex = prev_mood.and_then(|m| app.sprites.get_frame(ui.ctx(), m, Frame::Normal));
-    let blink = if frame == Frame::Blink {
+    // With blink art the eyelids are an overlay; without it, a barely visible squash.
+    let blink_amount = app.anim.blink_amount();
+    let blink = if blink_tex.is_some() {
         1.0
     } else {
         app.anim.blink_scale()
@@ -338,29 +343,35 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
             let cap = (if compact { 340.0 } else { 520.0 }) * size;
             let h = rect.height().min(cap);
             let w = h * 0.75;
-            let center =
-                egui::pos2(rect.center().x, rect.bottom() - h * 0.5) + Vec2::new(shake, bob);
-            let sprite_rect = Rect::from_center_size(center, Vec2::new(w * sx, h * sy * blink));
+            // Anchor the sprite at its feet: squash, breathing and blink scale
+            // upwards from the bottom edge instead of lifting the whole body.
+            let bottom = rect.bottom() + bob;
+            let cx = rect.center().x + shake;
+            let sprite_w = w * sx;
+            let sprite_h = h * sy * blink;
+            let sprite_rect = Rect::from_min_max(
+                egui::pos2(cx - sprite_w * 0.5, bottom - sprite_h),
+                egui::pos2(cx + sprite_w * 0.5, bottom),
+            );
 
-            let had_prev = prev_tex.is_some();
-            if let Some(t) = prev_tex {
-                if fade < 1.0 {
-                    ui.put(
-                        sprite_rect,
-                        egui::Image::from_texture(egui::load::SizedTexture::from_handle(&t))
-                            .fit_to_exact_size(sprite_rect.size())
-                            .tint(Color32::from_white_alpha(((1.0 - fade) * 255.0) as u8)),
-                    );
+            // Crossfade: the old mood stays fully opaque underneath while the
+            // new one fades in on top, so the body never dips in opacity.
+            let fading = fade < 1.0;
+            let has_prev = prev_tex.is_some();
+            if fading {
+                if let Some(t) = prev_tex.as_ref() {
+                    put_sprite(ui, sprite_rect, t, 255);
                 }
             }
-            if let Some(t) = tex {
-                let alpha = if had_prev { fade } else { 1.0 };
-                ui.put(
-                    sprite_rect,
-                    egui::Image::from_texture(egui::load::SizedTexture::from_handle(&t))
-                        .fit_to_exact_size(sprite_rect.size())
-                        .tint(Color32::from_white_alpha((alpha * 255.0) as u8)),
-                );
+            if let Some(t) = tex.as_ref() {
+                let alpha = if fading && has_prev { fade } else { 1.0 };
+                put_sprite(ui, sprite_rect, t, (alpha * 255.0) as u8);
+                if !fading && blink_amount > 0.0 {
+                    if let Some(bt) = blink_tex.as_ref() {
+                        let a = (blink_amount.clamp(0.0, 1.0) * 255.0) as u8;
+                        put_sprite(ui, sprite_rect, bt, a);
+                    }
+                }
             } else {
                 let c = theme::hex(match mood {
                     Mood::Sleepy => "#8A8FB5",

@@ -195,7 +195,6 @@ pub struct App {
     slide_ins: HashMap<i64, Instant>,
     last_mood_check: Instant,
     last_bubble: Instant,
-    last_blink: Instant,
 }
 
 impl App {
@@ -257,7 +256,6 @@ impl App {
             slide_ins: HashMap::new(),
             last_mood_check: Instant::now(),
             last_bubble: Instant::now(),
-            last_blink: Instant::now(),
         };
         app.refresh()?;
         app.recompute_mood(false);
@@ -713,10 +711,13 @@ impl App {
             self.last_mood_check = Instant::now();
             self.recompute_mood(false);
         }
-        if self.last_blink.elapsed() >= Duration::from_secs(4) {
-            self.last_blink = Instant::now();
-            self.anim.blink_now();
-        }
+        // Blinks are scheduled by the animation itself (random 2.5-6 s gaps, the
+        // odd double blink). Hold them back while the bubble is typing or a mood
+        // crossfade is running so they never stack with other frame changes.
+        let typing = self.bubble.as_ref().is_some_and(|b| !b.skipped);
+        let can_blink = self.config.mascot_enabled && !typing && self.anim.crossfade() >= 1.0;
+        let mut rnd = || rand::rng().random::<f32>();
+        self.anim.update_blink(can_blink, &mut rnd);
         if self.config.mascot_enabled
             && self.bubble.is_none()
             && self.last_bubble.elapsed() >= Duration::from_secs(self.config.bubble_interval_secs)
@@ -730,7 +731,13 @@ impl App {
         }
         let focused = ctx.input(|i| i.focused);
         let cadence = if self.wants_idle_animation(focused) {
-            Duration::from_millis(33)
+            // Full frame rate only while a one-shot animation (blink, squash,
+            // fade, shake) is running; the idle bob is fine at ~30 fps.
+            if self.anim.is_animating() {
+                Duration::from_millis(16)
+            } else {
+                Duration::from_millis(33)
+            }
         } else {
             Duration::from_secs(1)
         };
