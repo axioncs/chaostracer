@@ -1,4 +1,5 @@
-use egui::{Color32, CornerRadius, Id, Rect, RichText, Ui, Vec2};
+use egui::{Color32, CornerRadius, Id, Rect, RichText, Stroke, Ui, Vec2};
+use egui_extras::{Size, StripBuilder};
 
 use crate::app::App;
 use crate::mascot::{Frame, Mood};
@@ -6,27 +7,31 @@ use crate::scoring::rolling_avg;
 use crate::theme;
 use crate::ui::widgets;
 
-fn summary_row(app: &mut App, ui: &mut Ui) {
+fn stat_pills(app: &App, ui: &mut Ui) {
     let today = app.today();
     let avg = rolling_avg(&app.day_scores, today, 7, app.config.skip_empty_days);
     let streak = crate::scoring::streak(&app.day_scores, today, app.config.streak_threshold);
     let pal = app.palette;
-    ui.horizontal(|ui| {
-        theme::card_frame(&pal, ui, |ui| {
-            ui.label(RichText::new("7d avg").color(pal.text_dim));
-            ui.label(
-                RichText::new(format!("{avg:.1}"))
-                    .size(20.0)
-                    .color(pal.accent),
-            );
-        });
-        theme::card_frame(&pal, ui, |ui| {
-            ui.label(RichText::new("🔥").size(18.0));
-            ui.label(
-                RichText::new(streak.current.to_string())
-                    .size(20.0)
-                    .color(pal.gold),
-            );
+    ui.horizontal_wrapped(|ui| {
+        widgets::pill(ui, &format!("{:.1} h logged", app.today_hours), pal.accent);
+        widgets::pill(ui, &format!("7d avg {avg:.1}"), pal.accent2);
+        widgets::pill(ui, &format!("{}-day streak", streak.current), pal.gold);
+    });
+}
+
+fn score_card(app: &mut App, ui: &mut Ui) {
+    let pal = app.palette;
+    let score = app.today_score;
+    theme::card_frame(&pal, ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            widgets::score_ring(ui, 150.0, score, &pal);
+            ui.add_space(14.0);
+            ui.vertical(|ui| {
+                ui.label(theme::heavy("Daily score").size(24.0));
+                ui.add_space(6.0);
+                stat_pills(app, ui);
+            });
         });
     });
 }
@@ -38,55 +43,87 @@ fn entry_card(app: &mut App, ui: &mut Ui, row: &crate::model::EntryRow) {
         ui.add_space(offset);
     }
 
-    let height = 52.0;
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), height),
-        egui::Sense::hover(),
-    );
-    let hovered = widgets::card_hit(ui, rect, &pal, true);
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 66.0), egui::Sense::hover());
+    let hovered = widgets::card_hit(ui, rect, &pal, true, 24.0);
 
-    let bar = egui::Rect::from_min_size(rect.min, Vec2::new(5.0, rect.height()));
+    let cat = theme::hex(&row.category_color);
+    let tile = Rect::from_min_size(rect.min + Vec2::new(14.0, 10.0), Vec2::splat(46.0));
     ui.painter()
-        .rect_filled(bar, CornerRadius::same(3), theme::hex(&row.category_color));
+        .rect_filled(tile, CornerRadius::same(16), theme::tint(cat, 56));
+    let icon_rect = Rect::from_center_size(tile.center(), Vec2::splat(26.0));
+    if !widgets::paint_category_icon(
+        ui.painter(),
+        icon_rect,
+        &row.category_icon,
+        cat,
+        theme::blend_over(theme::tint(cat, 56), pal.surface),
+    ) {
+        ui.painter().text(
+            tile.center(),
+            egui::Align2::CENTER_CENTER,
+            &row.category_icon,
+            egui::FontId::proportional(20.0),
+            cat,
+        );
+    }
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            ui.label(RichText::new(&row.category_icon).size(18.0));
-            ui.vertical(|ui| {
-                ui.label(RichText::new(&row.title_name).strong());
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {}",
-                        row.date.format("%b %-d"),
-                        row.category_name
-                    ))
-                    .size(11.0)
-                    .color(pal.text_dim),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let pts = crate::scoring::contribution(&crate::scoring::CategoryUsage {
-                    hours: row.hours,
-                    weight: row.category_weight,
-                    cap_h: row.category_cap_h,
-                }) / app.config.daily_target_hours.max(f64::EPSILON)
-                    * 100.0;
-                let label = format!("+{:.0} pts", pts.clamp(0.0, 100.0));
-                ui.label(RichText::new(label).color(pal.success));
-                ui.label(RichText::new(format!("{:.2} h", row.hours)).color(pal.text_dim));
-                if hovered {
-                    if ui.button("✎").clicked() {
-                        app.begin_edit(row.id);
-                    }
-                    if ui.button("✕").clicked() {
-                        app.delete_entry(row.id);
-                    }
+    let content = Rect::from_min_max(
+        rect.min + Vec2::new(70.0, 0.0),
+        rect.max - Vec2::new(16.0, 0.0),
+    );
+    let text_w = (content.width() - 248.0).max(60.0);
+    let mut title = egui::text::LayoutJob::simple(
+        row.title_name.clone(),
+        egui::FontId::new(17.0, theme::bold_family()),
+        pal.text,
+        text_w,
+    );
+    title.wrap.max_rows = 1;
+    title.wrap.break_anywhere = true;
+    let title = ui.painter().layout_job(title);
+    let mut sub_job = egui::text::LayoutJob::simple(
+        format!("{} · {}", row.date.format("%b %-d"), row.category_name),
+        egui::FontId::proportional(13.0),
+        pal.text_dim,
+        text_w,
+    );
+    sub_job.wrap.max_rows = 1;
+    sub_job.wrap.break_anywhere = true;
+    let sub = ui.painter().layout_job(sub_job);
+    let block_h = title.size().y + 2.0 + sub.size().y;
+    let top = rect.center().y - block_h * 0.5;
+    let sub_y = top + title.size().y + 2.0;
+    ui.painter()
+        .galley(egui::pos2(content.min.x, top), title, pal.text);
+    ui.painter()
+        .galley(egui::pos2(content.min.x, sub_y), sub, pal.text_dim);
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let pts = crate::scoring::contribution(&crate::scoring::CategoryUsage {
+                hours: row.hours,
+                weight: row.category_weight,
+                cap_h: row.category_cap_h,
+            }) / app.config.daily_target_hours.max(f64::EPSILON)
+                * 100.0;
+            widgets::pill(
+                ui,
+                &format!("+{:.0} pts", pts.clamp(0.0, 100.0)),
+                pal.success,
+            );
+            ui.label(theme::bold(format!("{:.2} h", row.hours)).color(pal.text_dim));
+            if hovered {
+                if ui.button("✎").clicked() {
+                    app.begin_edit(row.id);
                 }
-            });
+                if ui.button("✕").clicked() {
+                    app.delete_entry(row.id);
+                }
+            }
         });
     });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 }
 
 fn quick_add(app: &mut App, ui: &mut Ui) {
@@ -98,8 +135,11 @@ fn quick_add(app: &mut App, ui: &mut Ui) {
     }
     app.quick_add.category_idx = app.quick_add.category_idx.min(cat_count - 1);
 
+    let top = ui.cursor().top();
     theme::card_frame(&pal, ui, |ui| {
-        ui.label(RichText::new("Quick add").strong());
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().interact_size.y = 34.0;
+        ui.label(theme::bold("Quick add").size(17.0));
         ui.horizontal_wrapped(|ui| {
             for (i, cat) in app.categories.clone().iter().enumerate() {
                 let color = theme::hex(&cat.color);
@@ -117,7 +157,7 @@ fn quick_add(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.label("Title");
             let suggestions = app.quick_add_titles().to_vec();
@@ -138,38 +178,38 @@ fn quick_add(app: &mut App, ui: &mut Ui) {
             widgets::hours_stepper(ui, &mut app.quick_add.hours, &pal);
         });
         ui.horizontal(|ui| {
-            ui.label("Date");
-            ui.add(
-                egui_extras::DatePickerButton::new(&mut app.quick_add.date)
-                    .id_salt("quick-add-date"),
-            );
-            if app.quick_add.date != app.today() {
-                ui.label(
-                    RichText::new(format!(
-                        "logging for {}",
-                        app.quick_add.date.format("%b %-d")
-                    ))
-                    .color(pal.warn),
-                );
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Clear").clicked() {
-                    app.clear_quick_add();
-                }
-                if ui.button("Add entry").clicked() {
+                if widgets::pill_button(
+                    ui,
+                    "Add entry",
+                    theme::readable_on(pal.accent2),
+                    pal.accent2,
+                    theme::brighten(pal.accent2, 0.1),
+                    pal.accent2,
+                )
+                .clicked()
+                {
                     app.submit_quick_add();
+                }
+                if widgets::pill_button(
+                    ui,
+                    "Clear",
+                    pal.text,
+                    pal.surface_alt,
+                    pal.surface_hover,
+                    pal.border,
+                )
+                .clicked()
+                {
+                    app.clear_quick_add();
                 }
             });
         });
         if let Some(v) = &app.quick_add.validation {
             ui.label(RichText::new(v).color(pal.danger));
         }
-        ui.label(
-            RichText::new("Enter submits · Esc clears")
-                .size(11.0)
-                .color(pal.text_dim),
-        );
     });
+    app.quick_add_h = ui.cursor().top() - top;
 
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.clear_quick_add();
@@ -179,47 +219,41 @@ fn quick_add(app: &mut App, ui: &mut Ui) {
 pub fn show(app: &mut App, ui: &mut Ui) {
     let pal = app.palette;
     let compact = ui.available_width() < 1100.0;
-    ui.heading("Today");
-    ui.add_space(8.0);
-
+    let side_w = if compact { 340.0 } else { 420.0 };
     let entries = app.today_entries.clone();
-    ui.columns(2, |cols| {
-        let left = &mut cols[0];
-        left.vertical(|ui| {
-            theme::card_frame(&pal, ui, |ui| {
-                ui.horizontal(|ui| {
-                    widgets::score_ring(ui, 200.0, app.today_score, &pal);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Daily score").strong().size(18.0));
-                        ui.label(
-                            RichText::new(format!("{:.1} h logged", app.today_hours,))
-                                .color(pal.text_dim),
-                        );
-                        summary_row(app, ui);
+
+    StripBuilder::new(ui)
+        .size(Size::exact(side_w))
+        .size(Size::exact(24.0))
+        .size(Size::remainder())
+        .horizontal(|mut strip| {
+            strip.cell(|ui| mascot_panel(app, ui, compact));
+            strip.empty();
+            strip.cell(|ui| {
+                let qh = app.quick_add_h;
+                score_card(app, ui);
+                ui.add_space(12.0);
+
+                if entries.is_empty() {
+                    ui.label(RichText::new("Nothing logged yet today.").color(pal.text_dim));
+                }
+                let room = (ui.available_height() - qh - 12.0).max(0.0);
+                egui::ScrollArea::vertical()
+                    .max_height(room)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for row in &entries {
+                            entry_card(app, ui, row);
+                        }
                     });
-                });
+
+                let remaining = ui.available_height();
+                if remaining > qh {
+                    ui.add_space(remaining - qh);
+                }
+                quick_add(app, ui);
             });
-            ui.add_space(10.0);
-
-            if entries.is_empty() {
-                ui.label(RichText::new("Nothing logged yet today.").color(pal.text_dim));
-            }
-            for row in &entries {
-                entry_card(app, ui, row);
-            }
-
-            let remaining = ui.available_height();
-            if remaining > 220.0 {
-                ui.add_space(remaining - 220.0);
-            }
-            quick_add(app, ui);
         });
-
-        let right = &mut cols[1];
-        right.vertical(|ui| {
-            mascot_panel(app, ui, compact);
-        });
-    });
 }
 
 pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
@@ -229,6 +263,7 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
     }
     let pal = app.palette;
     let mood = app.mood;
+    let forced = app.forced_mood;
     let prev_mood = app.prev_mood;
     let fade = app.anim.crossfade();
     let bob = app.anim.bob();
@@ -256,91 +291,150 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
     } else {
         app.anim.blink_scale()
     };
-    let size = app.config.mascot_size as f32 * if compact { 0.7 } else { 1.0 };
+    let size = app.config.mascot_size as f32 * if compact { 0.8 } else { 1.0 };
     let area = ui.available_rect_before_wrap();
     if app.confetti_pending {
         app.confetti.burst(area.center().to_vec2());
         app.confetti_pending = false;
     }
+    let dev = app.config.mascot_dev;
     let confetti = &app.confetti;
+    // Some(None) = Auto, Some(Some(m)) = force m; applied after the frame because
+    // `confetti` borrows `app` while the chips are drawn.
+    let mut picked: Option<Option<Mood>> = None;
 
-    theme::card_frame(&pal, ui, |ui| {
-        if let Some(b) = bubble.as_mut() {
-            widgets::speech_bubble(ui, b, &pal);
-        }
-        ui.add_space(6.0);
-        let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(
-                ui.available_width(),
-                ui.available_height()
-                    .min(if compact { 320.0 } else { 460.0 }),
-            ),
-            egui::Sense::hover(),
-        );
-        let h = rect
-            .height()
-            .min((if compact { 280.0 } else { 400.0 }) * size);
-        let w = h * 0.75;
-        let sprite_rect = Rect::from_center_size(
-            rect.center() + Vec2::new(shake, bob),
-            Vec2::new(w * sx, h * sy * blink),
-        );
-        let had_prev = prev_tex.is_some();
-        if let Some(t) = prev_tex {
-            if fade < 1.0 {
+    egui::Frame::NONE
+        .fill(pal.surface_alt)
+        .stroke(Stroke::new(1.0_f32, pal.input_border))
+        .corner_radius(CornerRadius::same(36))
+        .inner_margin(egui::Margin::same(20))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(b) = bubble.as_mut() {
+                widgets::speech_bubble(ui, b, &pal);
+            }
+            ui.add_space(6.0);
+
+            let chips_h = if dev { 80.0 } else { 0.0 };
+            let avail = (ui.available_height() - chips_h).max(160.0);
+            let (rect, _) = ui
+                .allocate_exact_size(Vec2::new(ui.available_width(), avail), egui::Sense::hover());
+
+            let glow_r = rect.width() * 0.46;
+            let glow_center = egui::pos2(rect.center().x, rect.bottom() + glow_r * 0.25);
+            let clip = Rect::from_min_max(
+                rect.left_top() - Vec2::new(20.0, 20.0),
+                egui::pos2(
+                    rect.right() + 20.0,
+                    rect.bottom() + if dev { 0.0 } else { 20.0 },
+                ),
+            );
+            ui.painter().with_clip_rect(clip).circle_filled(
+                glow_center,
+                glow_r,
+                theme::tint(pal.accent, 40),
+            );
+
+            let cap = (if compact { 340.0 } else { 520.0 }) * size;
+            let h = rect.height().min(cap);
+            let w = h * 0.75;
+            let center =
+                egui::pos2(rect.center().x, rect.bottom() - h * 0.5) + Vec2::new(shake, bob);
+            let sprite_rect = Rect::from_center_size(center, Vec2::new(w * sx, h * sy * blink));
+
+            let had_prev = prev_tex.is_some();
+            if let Some(t) = prev_tex {
+                if fade < 1.0 {
+                    ui.put(
+                        sprite_rect,
+                        egui::Image::from_texture(egui::load::SizedTexture::from_handle(&t))
+                            .fit_to_exact_size(sprite_rect.size())
+                            .tint(Color32::from_white_alpha(((1.0 - fade) * 255.0) as u8)),
+                    );
+                }
+            }
+            if let Some(t) = tex {
+                let alpha = if had_prev { fade } else { 1.0 };
                 ui.put(
                     sprite_rect,
                     egui::Image::from_texture(egui::load::SizedTexture::from_handle(&t))
                         .fit_to_exact_size(sprite_rect.size())
-                        .tint(Color32::from_white_alpha(((1.0 - fade) * 255.0) as u8)),
+                        .tint(Color32::from_white_alpha((alpha * 255.0) as u8)),
+                );
+            } else {
+                let c = theme::hex(match mood {
+                    Mood::Sleepy => "#8A8FB5",
+                    Mood::Angry => "#F87171",
+                    Mood::Nudging => "#FBBF24",
+                    Mood::Happy => "#4ADE80",
+                    Mood::Ecstatic => "#FACC15",
+                });
+                let head = Rect::from_center_size(
+                    sprite_rect.center() + Vec2::new(0.0, -h * 0.22),
+                    Vec2::new(w * 0.55, h * 0.28),
+                );
+                let body = Rect::from_center_size(
+                    sprite_rect.center() + Vec2::new(0.0, h * 0.14),
+                    Vec2::new(w * 0.7, h * 0.45),
+                );
+                ui.painter().add(egui::Shape::ellipse_filled(
+                    head.center(),
+                    head.size() * 0.5,
+                    c,
+                ));
+                ui.painter().add(egui::Shape::ellipse_filled(
+                    body.center(),
+                    body.size() * 0.5,
+                    c,
+                ));
+            }
+            if dev {
+                ui.painter().text(
+                    rect.center_bottom() - Vec2::new(0.0, 6.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    mood.key(),
+                    egui::FontId::new(12.0, egui::FontFamily::Proportional),
+                    pal.text_dim,
                 );
             }
-        }
-        if let Some(t) = tex {
-            let alpha = if had_prev { fade } else { 1.0 };
-            ui.put(
-                sprite_rect,
-                egui::Image::from_texture(egui::load::SizedTexture::from_handle(&t))
-                    .fit_to_exact_size(sprite_rect.size())
-                    .tint(Color32::from_white_alpha((alpha * 255.0) as u8)),
-            );
-        } else {
-            let c = theme::hex(match mood {
-                Mood::Sleepy => "#8A8FB5",
-                Mood::Angry => "#F87171",
-                Mood::Nudging => "#FBBF24",
-                Mood::Happy => "#4ADE80",
-                Mood::Ecstatic => "#FACC15",
-            });
-            let head = Rect::from_center_size(
-                rect.center() + Vec2::new(0.0, -h * 0.22),
-                Vec2::new(w * 0.55, h * 0.28),
-            );
-            let body = Rect::from_center_size(
-                rect.center() + Vec2::new(0.0, h * 0.14),
-                Vec2::new(w * 0.7, h * 0.45),
-            );
-            ui.painter().add(egui::Shape::ellipse_filled(
-                head.center(),
-                head.size() * 0.5,
-                c,
-            ));
-            ui.painter().add(egui::Shape::ellipse_filled(
-                body.center(),
-                body.size() * 0.5,
-                c,
-            ));
-        }
-        if app.config.mascot_dev {
-            ui.painter().text(
-                rect.center_bottom() - Vec2::new(0.0, 6.0),
-                egui::Align2::CENTER_BOTTOM,
-                mood.key(),
-                egui::FontId::new(12.0, egui::FontFamily::Proportional),
-                pal.text_dim,
-            );
-        }
-        confetti.draw(ui.painter());
-    });
+            confetti.draw(ui.painter());
+
+            if dev {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if widgets::category_chip(ui, "Auto", "", pal.accent, forced.is_none(), &pal)
+                        .clicked()
+                    {
+                        picked = Some(None);
+                    }
+                    for m in [
+                        Mood::Sleepy,
+                        Mood::Angry,
+                        Mood::Nudging,
+                        Mood::Happy,
+                        Mood::Ecstatic,
+                    ] {
+                        if widgets::category_chip(
+                            ui,
+                            m.key(),
+                            "",
+                            pal.accent2,
+                            forced == Some(m),
+                            &pal,
+                        )
+                        .clicked()
+                        {
+                            picked = Some(Some(m));
+                        }
+                    }
+                });
+            }
+        });
+
     app.bubble = bubble;
+    match picked {
+        Some(Some(m)) => app.force_mood(m),
+        Some(None) => app.clear_forced_mood(),
+        None => {}
+    }
 }

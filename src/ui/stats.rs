@@ -48,9 +48,16 @@ fn day_detail(app: &mut App, ui: &mut Ui) {
             }
             for e in entries {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(&e.category_icon).color(theme::hex(&e.category_color)),
-                    );
+                    let cat_color = theme::hex(&e.category_color);
+                    if !widgets::category_icon_widget(
+                        ui,
+                        &e.category_icon,
+                        cat_color,
+                        16.0,
+                        palette.surface,
+                    ) {
+                        ui.label(egui::RichText::new(&e.category_icon).color(cat_color));
+                    }
                     ui.label(&e.title_name);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(format!("{:.2} h", e.hours));

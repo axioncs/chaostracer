@@ -14,23 +14,31 @@ pub struct Palette {
     pub warn: Color32,
     pub danger: Color32,
     pub gold: Color32,
+    pub surface_alt: Color32,
+    pub bubble: Color32,
+    pub input: Color32,
+    pub input_border: Color32,
 }
 
 impl Default for Palette {
     fn default() -> Self {
         Self {
-            bg: hex("#0F1020"),
-            surface: hex("#181A2E"),
-            surface_hover: hex("#21243F"),
-            border: hex("#2A2E52"),
-            text: hex("#E8E9F5"),
-            text_dim: hex("#8A8FB5"),
+            bg: hex("#15101D"),
+            surface: hex("#221A30"),
+            surface_hover: hex("#2E2247"),
+            border: hex("#33284A"),
+            text: hex("#F3E9FF"),
+            text_dim: hex("#BBA8D8"),
             accent: hex("#A78BFA"),
             accent2: hex("#F472B6"),
             success: hex("#4ADE80"),
             warn: hex("#FBBF24"),
-            danger: hex("#F87171"),
+            danger: hex("#FF8A80"),
             gold: hex("#FACC15"),
+            surface_alt: hex("#2A1F40"),
+            bubble: hex("#3B2C5C"),
+            input: hex("#1A1325"),
+            input_border: hex("#3A2D52"),
         }
     }
 }
@@ -91,8 +99,8 @@ pub fn color_to_hex(c: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
 }
 
-pub const RADIUS_CARD: f32 = 12.0;
-pub const RADIUS_CONTROL: f32 = 8.0;
+pub const RADIUS_CARD: f32 = 28.0;
+pub const RADIUS_CONTROL: f32 = 16.0;
 
 pub fn card_rounding() -> CornerRadius {
     CornerRadius::same(RADIUS_CARD as u8)
@@ -102,12 +110,16 @@ pub fn control_rounding() -> CornerRadius {
     CornerRadius::same(RADIUS_CONTROL as u8)
 }
 
+pub fn pill_rounding() -> CornerRadius {
+    CornerRadius::same(255)
+}
+
 pub fn card_frame(pal: &Palette, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::group(ui.style())
         .fill(pal.surface)
         .stroke(Stroke::new(1.0_f32, pal.border))
         .corner_radius(card_rounding())
-        .inner_margin(egui::Margin::same(12))
+        .inner_margin(egui::Margin::same(18))
         .show(ui, add);
 }
 
@@ -132,13 +144,25 @@ pub fn style(pal: &Palette, scale: f32) -> egui::Style {
     st.visuals.override_text_color = Some(pal.text);
     st.visuals.widgets.noninteractive.bg_fill = pal.surface;
     st.visuals.widgets.noninteractive.weak_bg_fill = pal.surface;
+    st.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.border);
     st.visuals.widgets.inactive.bg_fill = pal.surface_hover;
-    st.visuals.widgets.inactive.weak_bg_fill = pal.surface;
+    st.visuals.widgets.inactive.weak_bg_fill = pal.surface_alt;
+    st.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.input_border);
     st.visuals.widgets.hovered.bg_fill = brighten(pal.surface_hover, 0.08);
     st.visuals.widgets.hovered.weak_bg_fill = pal.surface_hover;
+    st.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.accent);
     st.visuals.widgets.active.bg_fill = darken(pal.surface_hover, 0.12);
     st.visuals.widgets.active.weak_bg_fill = pal.surface_hover;
     st.visuals.widgets.open.bg_fill = pal.surface_hover;
+
+    let ctrl = control_rounding();
+    st.visuals.widgets.noninteractive.corner_radius = ctrl;
+    st.visuals.widgets.inactive.corner_radius = ctrl;
+    st.visuals.widgets.hovered.corner_radius = ctrl;
+    st.visuals.widgets.active.corner_radius = ctrl;
+    st.visuals.widgets.open.corner_radius = ctrl;
+    st.visuals.window_corner_radius = CornerRadius::same(24);
+    st.visuals.menu_corner_radius = CornerRadius::same(16);
 
     st.visuals.selection.bg_fill =
         Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 60);
@@ -146,7 +170,7 @@ pub fn style(pal: &Palette, scale: f32) -> egui::Style {
     st.visuals.hyperlink_color = pal.accent;
     st.visuals.widgets.hovered.fg_stroke.color = pal.accent2;
     st.visuals.faint_bg_color = pal.bg;
-    st.visuals.extreme_bg_color = pal.bg;
+    st.visuals.extreme_bg_color = pal.input;
     st.visuals.error_fg_color = pal.danger;
     st.visuals.warn_fg_color = pal.warn;
     st.visuals.window_fill = pal.surface;
@@ -154,14 +178,14 @@ pub fn style(pal: &Palette, scale: f32) -> egui::Style {
     st.visuals.window_stroke = Stroke::new(1.0_f32, pal.border);
 
     st.spacing.item_spacing = egui::vec2(8.0, 8.0) * scale;
-    st.spacing.button_padding = egui::vec2(10.0, 6.0) * scale;
-    st.spacing.interact_size = egui::vec2(28.0, 24.0) * scale;
-    st.spacing.window_margin = egui::Margin::same(12);
+    st.spacing.button_padding = egui::vec2(14.0, 7.0) * scale;
+    st.spacing.interact_size = egui::vec2(28.0, 28.0) * scale;
+    st.spacing.window_margin = egui::Margin::same(16);
 
     st.text_styles = [
         (
             TextStyle::Heading,
-            egui::FontId::new(22.0 * scale, egui::FontFamily::Proportional),
+            egui::FontId::new(24.0 * scale, bold_family()),
         ),
         (
             TextStyle::Body,
@@ -169,7 +193,7 @@ pub fn style(pal: &Palette, scale: f32) -> egui::Style {
         ),
         (
             TextStyle::Button,
-            egui::FontId::new(14.0 * scale, egui::FontFamily::Proportional),
+            egui::FontId::new(14.0 * scale, bold_family()),
         ),
         (
             TextStyle::Small,
@@ -192,6 +216,22 @@ pub fn brighten(c: Color32, t: f32) -> Color32 {
 
 pub fn darken(c: Color32, t: f32) -> Color32 {
     mix(c, Color32::BLACK, t)
+}
+
+/// Same colour at a given alpha (for tinted tiles and pills on dark surfaces).
+pub fn tint(c: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+}
+
+/// `fg` composited over opaque `bg`, as one opaque colour.
+pub fn blend_over(fg: Color32, bg: Color32) -> Color32 {
+    if fg.a() == 255 {
+        return fg;
+    }
+    let [r, g, b, a] = fg.to_srgba_unmultiplied();
+    let t = f32::from(a) / 255.0;
+    let mix = |f: u8, b: u8| (f32::from(f) * t + f32::from(b) * (1.0 - t)).round() as u8;
+    Color32::from_rgb(mix(r, bg.r()), mix(g, bg.g()), mix(b, bg.b()))
 }
 
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -218,7 +258,8 @@ pub struct Fonts {
     pub embedded_nunito: bool,
 }
 
-// Nunito, Google Fonts, SIL OFL 1.1 (fonts.googleapis.com css2 v32).
+// Nunito, Google Fonts, SIL OFL 1.1. DejaVu Sans is a glyph fallback for symbols
+// (▤ ▥ ▷ …) that Nunito and egui's built-in fonts lack.
 pub const NUNITO_FILES: &[(&str, &[u8])] = &[
     (
         "Nunito-Regular",
@@ -228,31 +269,98 @@ pub const NUNITO_FILES: &[(&str, &[u8])] = &[
         "Nunito-SemiBold",
         include_bytes!("../assets/fonts/Nunito-SemiBold.ttf"),
     ),
+    (
+        "Nunito-Bold",
+        include_bytes!("../assets/fonts/Nunito-Bold.ttf"),
+    ),
+    (
+        "Nunito-ExtraBold",
+        include_bytes!("../assets/fonts/Nunito-ExtraBold.ttf"),
+    ),
 ];
+
+const SYMBOLS: (&str, &[u8]) = (
+    "DejaVuSans",
+    include_bytes!("../assets/fonts/DejaVuSans.ttf"),
+);
+
+pub const BOLD_FAMILY: &str = "Nunito Bold";
+pub const HEAVY_FAMILY: &str = "Nunito ExtraBold";
+
+static FONTS_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called once from main after `ctx.set_fonts`; until then (and in tests with a
+/// default context) the named families don't exist and egui would panic on them.
+pub fn mark_fonts_ready() {
+    FONTS_READY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn family(name: &str) -> egui::FontFamily {
+    if FONTS_READY.load(std::sync::atomic::Ordering::Relaxed) {
+        egui::FontFamily::Name(name.into())
+    } else {
+        egui::FontFamily::Proportional
+    }
+}
+
+pub fn bold_family() -> egui::FontFamily {
+    family(BOLD_FAMILY)
+}
+
+pub fn bold(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).family(bold_family())
+}
+
+pub fn heavy(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).family(family(HEAVY_FAMILY))
+}
 
 pub fn load_fonts() -> Fonts {
     let mut defs = egui::FontDefinitions::default();
     let mut any = false;
-    for (name, bytes) in NUNITO_FILES {
+    for (name, bytes) in NUNITO_FILES.iter().chain(std::iter::once(&SYMBOLS)) {
         if bytes.is_empty() {
             continue;
         }
-        {
-            let data = egui::FontData::from_static(bytes);
-            defs.font_data
-                .insert((*name).to_string(), std::sync::Arc::new(data));
-            any = true;
-        }
+        let data = egui::FontData::from_static(bytes);
+        defs.font_data
+            .insert((*name).to_string(), std::sync::Arc::new(data));
+        any |= *name != SYMBOLS.0;
     }
+    let base = defs
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    for (family, face) in [
+        (BOLD_FAMILY, "Nunito-Bold"),
+        (HEAVY_FAMILY, "Nunito-ExtraBold"),
+    ] {
+        let mut list = base.clone();
+        if defs.font_data.contains_key(face) {
+            list.insert(0, face.to_string());
+        }
+        defs.families
+            .insert(egui::FontFamily::Name(family.into()), list);
+    }
+    let prop = defs
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default();
     if any {
-        defs.families
-            .entry(egui::FontFamily::Proportional)
-            .or_default()
-            .insert(0, "Nunito-Regular".to_string());
-        defs.families
-            .entry(egui::FontFamily::Name("Nunito SemiBold".into()))
-            .or_default()
-            .insert(0, "Nunito-SemiBold".to_string());
+        prop.insert(0, "Nunito-Regular".to_string());
+    }
+    if defs.font_data.contains_key(SYMBOLS.0) {
+        for fam in [
+            egui::FontFamily::Proportional,
+            egui::FontFamily::Name(BOLD_FAMILY.into()),
+            egui::FontFamily::Name(HEAVY_FAMILY.into()),
+        ] {
+            defs.families
+                .entry(fam)
+                .or_default()
+                .push(SYMBOLS.0.to_string());
+        }
     }
     Fonts {
         ui: defs,
@@ -263,6 +371,16 @@ pub fn load_fonts() -> Fonts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bold_families_always_registered() {
+        let defs = load_fonts().ui;
+        for name in [BOLD_FAMILY, HEAVY_FAMILY] {
+            assert!(defs
+                .families
+                .contains_key(&egui::FontFamily::Name(name.into())));
+        }
+    }
 
     #[test]
     fn hex_parses_6_and_3_digit() {
@@ -309,10 +427,21 @@ mod tests {
     }
 
     #[test]
+    fn blend_over_composites_alpha() {
+        assert_eq!(blend_over(Color32::RED, Color32::BLUE), Color32::RED);
+        assert_eq!(
+            blend_over(Color32::TRANSPARENT, Color32::BLUE),
+            Color32::BLUE
+        );
+        let mid = blend_over(tint(Color32::WHITE, 128), Color32::BLACK);
+        assert_eq!(mid, Color32::from_rgb(128, 128, 128));
+    }
+
+    #[test]
     fn accent_override_leaves_rest() {
         let p = Palette::default().with_accent(Color32::RED);
         assert_eq!(p.accent, Color32::RED);
-        assert_eq!(p.bg, hex("#0F1020"));
+        assert_eq!(p.bg, hex("#15101D"));
     }
 
     #[test]

@@ -453,11 +453,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 if ui.button(if is_open { "▾" } else { "▸" }).clicked() {
                     toggle = Some(cat.id);
                 }
-                ui.label(
-                    egui::RichText::new(format!("{} {}", cat.icon, cat.name))
-                        .strong()
-                        .color(theme::hex(&cat.color)),
-                );
+                let cat_color = theme::hex(&cat.color);
+                if !widgets::category_icon_widget(ui, &cat.icon, cat_color, 16.0, app.palette.bg) {
+                    ui.label(egui::RichText::new(&cat.icon).strong().color(cat_color));
+                }
+                ui.label(egui::RichText::new(&cat.name).strong().color(cat_color));
                 ui.label(
                     egui::RichText::new(format!("{} titles", rows.len()))
                         .color(app.palette.text_dim),
@@ -483,6 +483,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if ui.button(if archived_open { "▾" } else { "▸" }).clicked() {
                 archived_toggle = true;
             }
+            ui.add_space(24.0);
             ui.label(
                 egui::RichText::new("Archived")
                     .strong()

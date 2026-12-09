@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chrono::{Local, NaiveDate, Timelike};
-use egui::{CornerRadius, Id, Key, Rect, Ui};
+use egui::{Id, Key, Ui};
 use rand::Rng;
 
 use crate::config::Config;
@@ -57,7 +57,6 @@ pub struct QuickAdd {
     pub category_idx: usize,
     pub title: String,
     pub hours: f64,
-    pub date: NaiveDate,
     pub validation: Option<String>,
 }
 
@@ -67,7 +66,6 @@ impl Default for QuickAdd {
             category_idx: 0,
             title: String::new(),
             hours: 1.0,
-            date: Local::now().date_naive(),
             validation: None,
         }
     }
@@ -174,6 +172,7 @@ pub struct App {
     pub day_scores: Vec<DayScore>,
     pub today_score: f64,
     pub quick_add: QuickAdd,
+    pub quick_add_h: f32,
     pub editing: Option<EditState>,
     pub toasts: Vec<Toast>,
     pub dialogue: DialoguePicker,
@@ -235,6 +234,7 @@ impl App {
             day_scores: Vec::new(),
             today_score: 0.0,
             quick_add: QuickAdd::default(),
+            quick_add_h: 250.0,
             editing: None,
             toasts: Vec::new(),
             dialogue,
@@ -364,11 +364,7 @@ impl App {
         if now == self.current_day {
             return;
         }
-        let previous = self.current_day;
         self.current_day = now;
-        if self.quick_add.date == previous {
-            self.quick_add.date = now;
-        }
         if let Err(e) = self.refresh() {
             self.push_error(format!("Refresh failed: {e}"));
         }
@@ -406,7 +402,7 @@ impl App {
             self.quick_add.validation = Some("Hours must be between 0 and 24.".to_string());
             return false;
         }
-        let date = self.quick_add.date;
+        let date = self.today();
         let category_id = cat.id;
         let category_name = cat.name.clone();
         let category_weight = cat.weight;
@@ -464,7 +460,6 @@ impl App {
     pub fn clear_quick_add(&mut self) {
         self.quick_add.title.clear();
         self.quick_add.hours = 1.0;
-        self.quick_add.date = self.today();
         self.quick_add.validation = None;
     }
 
@@ -748,49 +743,54 @@ impl App {
 
     fn sidebar(&mut self, ctx: &egui::Context) {
         let pal = self.palette;
-        let mut tab_rects: Vec<Rect> = Vec::new();
-        let mut changed = false;
         let mut next = self.screen;
-        egui::TopBottomPanel::top("sidebar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                for s in Screen::ALL {
-                    let resp = ui.selectable_label(self.screen == s, s.label());
-                    if resp.clicked() {
-                        next = s;
-                        changed = true;
+        egui::TopBottomPanel::top("sidebar")
+            .frame(
+                egui::Frame::NONE
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(24, 14)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui::widgets::logo(ui, 34.0, &pal);
+                    ui.label(theme::heavy("ChaosTracer").size(22.0).color(pal.text));
+                    ui.add_space(18.0);
+                    for s in Screen::ALL {
+                        let active = self.screen == s;
+                        let resp = if active {
+                            ui::widgets::pill_button(
+                                ui,
+                                s.label(),
+                                theme::readable_on(pal.accent),
+                                pal.accent,
+                                theme::brighten(pal.accent, 0.1),
+                                pal.accent,
+                            )
+                        } else {
+                            ui::widgets::pill_button(
+                                ui,
+                                s.label(),
+                                pal.text_dim,
+                                pal.surface,
+                                pal.surface_hover,
+                                pal.surface,
+                            )
+                        };
+                        if resp.clicked() {
+                            next = s;
+                        }
                     }
-                    tab_rects.push(resp.rect);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(if self.entry_count == 1 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let t = if self.entry_count == 1 {
                             "1 entry".to_string()
                         } else {
                             format!("{} entries", self.entry_count)
-                        })
-                        .color(pal.text_dim),
-                    );
+                        };
+                        ui::widgets::pill(ui, &t, pal.text_dim);
+                    });
                 });
             });
-            let target = Screen::ALL.iter().position(|s| *s == next).unwrap_or(0) as f32;
-            let animated = ctx.animate_value_with_time(Id::new("sidebar-indicator"), target, 0.2);
-            let lo = (animated.floor() as usize).min(tab_rects.len().saturating_sub(1));
-            let hi = (lo + 1).min(tab_rects.len().saturating_sub(1));
-            if let (Some(a), Some(b)) = (tab_rects.get(lo), tab_rects.get(hi)) {
-                let frac = animated - lo as f32;
-                let x = a.center().x + (b.center().x - a.center().x) * frac;
-                let w = a.width().max(b.width()) * 0.6;
-                let indicator = Rect::from_center_size(
-                    egui::pos2(x, ui.max_rect().bottom() - 2.0),
-                    egui::vec2(w, 3.0),
-                );
-                ui.painter()
-                    .rect_filled(indicator, CornerRadius::same(2), pal.accent);
-            }
-        });
-        if changed {
-            self.screen = next;
-        }
+        self.screen = next;
     }
 
     fn edit_modal(&mut self, ctx: &egui::Context) {
@@ -873,12 +873,19 @@ impl eframe::App for App {
         self.sidebar(ctx);
 
         let screen = self.screen;
-        egui::CentralPanel::default().show(ctx, |ui: &mut Ui| match screen {
-            Screen::Today => ui::today::show(self, ui),
-            Screen::Stats => ui::stats::show(self, ui),
-            Screen::Library => ui::library::show(self, ui),
-            Screen::Settings => ui::settings::show(self, ui),
-        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                left: 24,
+                right: 24,
+                top: 8,
+                bottom: 20,
+            }))
+            .show(ctx, |ui: &mut Ui| match screen {
+                Screen::Today => ui::today::show(self, ui),
+                Screen::Stats => ui::stats::show(self, ui),
+                Screen::Library => ui::library::show(self, ui),
+                Screen::Settings => ui::settings::show(self, ui),
+            });
 
         self.edit_modal(ctx);
 
@@ -911,7 +918,6 @@ mod tests {
         assert_eq!(app.entry_count, 0);
         app.quick_add.title = "Unit Test Title".into();
         app.quick_add.hours = 2.0;
-        app.quick_add.date = app.today();
         assert!(app.submit_quick_add());
         assert_eq!(app.entry_count, 1);
         assert!(
@@ -929,7 +935,6 @@ mod tests {
         let mut app = test_app("undo");
         app.quick_add.title = "Undo Me".into();
         app.quick_add.hours = 3.0;
-        app.quick_add.date = app.today();
         assert!(app.submit_quick_add());
         let entry = app.db.entries_for_date(app.today()).unwrap()[0].clone();
         let original_id = entry.id;
@@ -957,7 +962,6 @@ mod tests {
         let mut app = test_app("edit");
         app.quick_add.title = "Edit Me".into();
         app.quick_add.hours = 1.0;
-        app.quick_add.date = app.today();
         assert!(app.submit_quick_add());
         let id = app.db.entries_for_date(app.today()).unwrap()[0].id;
         app.begin_edit(id);
@@ -1057,7 +1061,7 @@ mod tests {
     }
 
     #[test]
-    fn day_rollover_refreshes_today_and_moves_quick_add_date() {
+    fn day_rollover_refreshes_today() {
         let mut app = test_app("rollover");
         let cat = app.db.categories().unwrap()[0].id;
         let title = app.db.ensure_title(cat, "Rollover").unwrap();
@@ -1065,25 +1069,13 @@ mod tests {
         app.db.insert_entry(today, title, 2.0, None).unwrap();
         app.refresh().unwrap();
         assert_eq!(app.today_entries.len(), 1);
-        app.quick_add.date = today;
-
         let tomorrow = today + chrono::Duration::days(1);
         app.check_day_rollover(tomorrow);
         assert_eq!(app.current_day, tomorrow);
         assert!(app.today_entries.is_empty());
         assert!((app.today_score).abs() < 1e-9);
-        assert_eq!(app.quick_add.date, tomorrow);
         assert!(app.stats_cache.is_none());
         assert!(app.day_detail.is_none());
-
-        let backfill = today - chrono::Duration::days(5);
-        app.quick_add.date = backfill;
-        let later = tomorrow + chrono::Duration::days(1);
-        app.check_day_rollover(later);
-        assert_eq!(
-            app.quick_add.date, backfill,
-            "explicit backfill must be kept"
-        );
     }
 
     #[test]
@@ -1213,7 +1205,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.apply_theme(&ctx);
         assert_eq!(app.palette.accent, egui::Color32::RED);
-        assert_eq!(app.palette.bg, crate::theme::hex("#0F1020"));
+        assert_eq!(app.palette.bg, crate::theme::hex("#15101D"));
         assert_eq!(ctx.style().visuals.hyperlink_color, egui::Color32::RED);
         assert!((ctx.style().spacing.item_spacing.x - 12.0).abs() < 1e-6);
     }

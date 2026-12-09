@@ -149,6 +149,7 @@ fn main() -> anyhow::Result<()> {
             Ok(Box::new(StartupApp {
                 db_path: db_path.clone(),
                 state: None,
+                fonts_ready: false,
             }))
         }),
     )
@@ -159,20 +160,23 @@ fn main() -> anyhow::Result<()> {
 struct StartupApp {
     db_path: PathBuf,
     state: Option<app::App>,
+    fonts_ready: bool,
 }
 
 impl eframe::App for StartupApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.state.is_none() {
             match app::App::new(&self.db_path) {
-                Ok(mut a) => {
+                Ok(a) => {
                     let fonts = theme::load_fonts();
                     if fonts.embedded_nunito {
                         tracing::info!("Nunito fonts embedded");
                     }
                     ctx.set_fonts(fonts.ui);
-                    a.apply_theme(ctx);
                     self.state = Some(a);
+                    // Fonts only take effect next pass; drawing now would hit missing families.
+                    ctx.request_repaint();
+                    return;
                 }
                 Err(e) => {
                     tracing::error!("failed to start: {e:#}");
@@ -184,6 +188,11 @@ impl eframe::App for StartupApp {
             }
         }
         if let Some(app) = self.state.as_mut() {
+            if !self.fonts_ready {
+                self.fonts_ready = true;
+                theme::mark_fonts_ready();
+                app.apply_theme(ctx);
+            }
             app.update(ctx, frame);
         }
     }

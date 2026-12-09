@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use egui::Ui;
 
 use crate::app::App;
-use crate::mascot::Mood;
 use crate::model::Category;
 use crate::theme;
 
@@ -418,33 +417,18 @@ fn mascot_section(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
             commit_config(app, ctx, false);
         }
     });
-    ui.horizontal(|ui| {
-        if ui.button("Reload dialogues").clicked() {
-            app.reload_dialogues();
-        }
-        if ui.button("Auto mood").clicked() {
-            app.clear_forced_mood();
-        }
-    });
+    if ui.button("Reload dialogues").clicked() {
+        app.reload_dialogues();
+    }
     if ui
-        .checkbox(&mut app.config.mascot_dev, "Mascot dev — show mood label")
+        .checkbox(
+            &mut app.config.mascot_dev,
+            "Mascot dev — mood label and mood chips on Today",
+        )
         .changed()
     {
         commit_config(app, ctx, false);
     }
-    ui.horizontal_wrapped(|ui| {
-        for m in [
-            Mood::Sleepy,
-            Mood::Angry,
-            Mood::Nudging,
-            Mood::Happy,
-            Mood::Ecstatic,
-        ] {
-            if ui.button(format!("Force {}", m.key())).clicked() {
-                app.force_mood(m);
-            }
-        }
-    });
 }
 
 fn data_section(app: &mut App, ui: &mut Ui) {

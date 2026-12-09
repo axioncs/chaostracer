@@ -63,6 +63,7 @@ reserved by the repository owner unless noted.
 
 - UI font: Nunito, Copyright 2014 The Nunito Project Authors, licensed under
   the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`).
+- Glyph fallback: DejaVu Sans, © 2003–2016 the DejaVu authors, under its permissive license (https://dejavu-fonts.github.io/).
 - GUI framework: egui/eframe by Emil Ernerfeldt and contributors
   (MIT/Apache-2.0).
 

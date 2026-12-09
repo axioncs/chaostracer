@@ -48,46 +48,276 @@ fn fmt_hours(x: f64) -> String {
     }
 }
 
+pub fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        FontId::new(13.0, crate::theme::bold_family()),
+        color,
+    );
+    let size = galley.size() + Vec2::new(22.0, 10.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        crate::theme::pill_rounding(),
+        crate::theme::tint(color, 38),
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, color);
+    resp
+}
+
+#[derive(Clone, Copy)]
+pub enum CategoryIcon {
+    Pencil,
+    Book,
+    Play,
+    Dice,
+}
+
+/// The seeded categories keep their legacy glyphs in the DB; those four map to
+/// painter-drawn icons, anything else falls back to drawing the glyph as text.
+pub fn category_icon(icon: &str) -> Option<CategoryIcon> {
+    match icon {
+        "\u{25a4}" => Some(CategoryIcon::Pencil),
+        "\u{25a5}" => Some(CategoryIcon::Book),
+        "\u{25b7}" => Some(CategoryIcon::Play),
+        "\u{25a3}" => Some(CategoryIcon::Dice),
+        _ => None,
+    }
+}
+
+pub fn paint_category_icon(
+    painter: &egui::Painter,
+    rect: Rect,
+    icon: &str,
+    color: Color32,
+    bg: Color32,
+) -> bool {
+    let Some(icon) = category_icon(icon) else {
+        return false;
+    };
+    paint_category_icon_shape(painter, rect, icon, color, bg);
+    true
+}
+
+pub fn category_icon_widget(
+    ui: &mut Ui,
+    icon: &str,
+    color: Color32,
+    size: f32,
+    bg: Color32,
+) -> bool {
+    let Some(icon) = category_icon(icon) else {
+        return false;
+    };
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_category_icon_shape(ui.painter(), rect, icon, color, bg);
+    true
+}
+
+fn paint_category_icon_shape(
+    painter: &egui::Painter,
+    rect: Rect,
+    icon: CategoryIcon,
+    color: Color32,
+    bg: Color32,
+) {
+    let (x0, y0) = (rect.min.x, rect.min.y);
+    let (w, h) = (rect.width(), rect.height());
+    let pt = |x: f32, y: f32| Pos2::new(x0 + x * w, y0 + y * h);
+    let poly = |pts: &[(f32, f32)]| {
+        painter.add(egui::Shape::convex_polygon(
+            pts.iter().map(|&(x, y)| pt(x, y)).collect(),
+            color,
+            Stroke::NONE,
+        ));
+    };
+    match icon {
+        CategoryIcon::Pencil => {
+            let s = std::f32::consts::FRAC_1_SQRT_2;
+            let q = |a: f32, b: f32| (0.16 + s * (a + b), 0.84 + s * (b - a));
+            poly(&[q(0.0, 0.0), q(0.28, 0.10), q(0.28, -0.10)]);
+            poly(&[q(0.36, 0.10), q(0.78, 0.10), q(0.78, -0.10), q(0.36, -0.10)]);
+            poly(&[q(0.86, 0.10), q(0.98, 0.10), q(0.98, -0.10), q(0.86, -0.10)]);
+        }
+        CategoryIcon::Book => {
+            painter.rect_stroke(
+                Rect::from_min_size(pt(0.24, 0.14), Vec2::new(0.52 * w, 0.72 * h)),
+                CornerRadius::same((0.08 * h) as u8),
+                Stroke::new((0.10 * h).max(1.2), color),
+                egui::StrokeKind::Inside,
+            );
+            let line = |a: f32, b: f32, c: f32, d: f32| {
+                painter.add(egui::Shape::line(
+                    vec![pt(a, b), pt(c, d)],
+                    Stroke::new((0.09 * h).max(1.1), color),
+                ));
+            };
+            line(0.36, 0.22, 0.36, 0.78);
+            line(0.46, 0.38, 0.64, 0.38);
+            line(0.46, 0.54, 0.64, 0.54);
+        }
+        CategoryIcon::Play => {
+            painter.rect_stroke(
+                Rect::from_min_size(pt(0.10, 0.18), Vec2::new(0.80 * w, 0.64 * h)),
+                CornerRadius::same((0.18 * h) as u8),
+                Stroke::new((0.11 * h).max(1.2), color),
+                egui::StrokeKind::Inside,
+            );
+            poly(&[(0.41, 0.33), (0.41, 0.67), (0.71, 0.50)]);
+        }
+        CategoryIcon::Dice => {
+            painter.rect_filled(
+                Rect::from_min_size(pt(0.14, 0.14), Vec2::new(0.72 * w, 0.72 * h)),
+                CornerRadius::same((0.20 * h) as u8),
+                color,
+            );
+            for (x, y) in [(0.35, 0.35), (0.65, 0.65)] {
+                painter.circle_filled(pt(x, y), 0.10 * w, bg);
+            }
+        }
+    }
+}
+
+pub fn pill_button(
+    ui: &mut Ui,
+    text: &str,
+    fg: Color32,
+    fill: Color32,
+    hover_fill: Color32,
+    stroke: Color32,
+) -> Response {
+    pill_button_core(ui, text, fg, fill, hover_fill, stroke, None)
+}
+
+fn pill_button_core(
+    ui: &mut Ui,
+    text: &str,
+    fg: Color32,
+    fill: Color32,
+    hover_fill: Color32,
+    stroke: Color32,
+    icon: Option<(CategoryIcon, Color32)>,
+) -> Response {
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        FontId::new(14.0, crate::theme::bold_family()),
+        fg,
+    );
+    let icon_w = if icon.is_some() { 24.0 } else { 0.0 };
+    let size = Vec2::new((galley.size().x + 26.0 + icon_w).max(32.0), 32.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let bg = if resp.is_pointer_button_down_on() {
+        crate::theme::brighten(hover_fill, 0.10)
+    } else if resp.hovered() {
+        hover_fill
+    } else {
+        fill
+    };
+    ui.painter()
+        .rect_filled(rect, crate::theme::pill_rounding(), bg);
+    ui.painter().rect_stroke(
+        rect,
+        crate::theme::pill_rounding(),
+        Stroke::new(1.0_f32, stroke),
+        egui::StrokeKind::Inside,
+    );
+    let mut x = rect.center().x - (galley.size().x + icon_w) * 0.5;
+    if let Some((icon, backdrop)) = icon {
+        paint_category_icon_shape(
+            ui.painter(),
+            Rect::from_min_size(egui::pos2(x, rect.center().y - 9.0), Vec2::splat(18.0)),
+            icon,
+            fg,
+            crate::theme::blend_over(bg, backdrop),
+        );
+        x += icon_w;
+    }
+    ui.painter().galley(
+        egui::pos2(x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            crate::theme::pill_rounding(),
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    resp
+}
+
+pub fn logo(ui: &mut Ui, size: f32, palette: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        CornerRadius::same((size * 0.28) as u8),
+        palette.surface_alt,
+    );
+    let c = rect.center();
+    let r = size * 0.30;
+    let t = size * 0.10;
+    p.circle_stroke(c, r, Stroke::new(t, palette.border));
+    let start = -std::f32::consts::FRAC_PI_2;
+    let pts: Vec<Pos2> = (0..=24)
+        .map(|i| {
+            let a = start + std::f32::consts::FRAC_PI_2 * (i as f32 / 24.0);
+            c + Vec2::new(a.cos(), a.sin()) * r
+        })
+        .collect();
+    p.add(egui::Shape::line(
+        pts.clone(),
+        Stroke::new(t, palette.accent),
+    ));
+    p.circle_filled(pts[0], t * 0.5, palette.accent);
+    p.circle_filled(pts[24], t * 0.5, palette.accent);
+    p.circle_filled(c, size * 0.085, palette.accent2);
+}
+
 pub fn score_ring(ui: &mut Ui, size: f32, score: f64, palette: &Palette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let painter = ui.painter();
     let center = rect.center();
-    let radius = size * 0.5 - 14.0;
+    let thick = (size * 0.1).max(10.0);
+    let radius = size * 0.5 - thick;
     let animated = ui
         .ctx()
         .animate_value_with_time(Id::new("score-ring-value"), score as f32, 0.6);
     let filled = (animated / 100.0).clamp(0.0, 1.0);
     let color = palette.score_color(score);
 
-    painter.circle_stroke(center, radius, Stroke::new(14.0_f32, palette.border));
-
+    painter.circle_stroke(center, radius, Stroke::new(thick, palette.border));
     if filled > 0.0 {
-        const STEPS: usize = 120;
-        let n = (STEPS as f32 * filled).ceil() as usize;
+        let n = (120.0 * filled).ceil().max(2.0) as usize;
         let start = -std::f32::consts::FRAC_PI_2;
         let sweep = std::f32::consts::TAU * filled;
-        let points: Vec<Pos2> = (0..=n)
+        let pts: Vec<Pos2> = (0..=n)
             .map(|i| {
                 let a = start + sweep * (i as f32 / n as f32);
-                center + Vec2::new(a.cos() * radius, a.sin() * radius)
+                center + Vec2::new(a.cos(), a.sin()) * radius
             })
             .collect();
-        painter.add(egui::Shape::line(points, Stroke::new(14.0_f32, color)));
+        painter.add(egui::Shape::line(pts.clone(), Stroke::new(thick, color)));
+        // round caps
+        painter.circle_filled(pts[0], thick * 0.5, color);
+        painter.circle_filled(*pts.last().unwrap(), thick * 0.5, color);
     }
-
-    let show = animated.round() as i64;
     painter.text(
-        center - Vec2::new(0.0, 10.0),
+        center - Vec2::new(0.0, size * 0.05),
         Align2::CENTER_CENTER,
-        show.to_string(),
-        FontId::new(40.0, egui::FontFamily::Proportional),
+        (animated.round() as i64).to_string(),
+        FontId::new(size * 0.27, egui::FontFamily::Proportional),
         color,
     );
     painter.text(
-        center + Vec2::new(0.0, 28.0),
+        center + Vec2::new(0.0, size * 0.17),
         Align2::CENTER_CENTER,
         "of 100",
-        FontId::new(13.0, egui::FontFamily::Proportional),
+        FontId::new(12.0, egui::FontFamily::Proportional),
         palette.text_dim,
     );
 }
@@ -100,31 +330,57 @@ pub fn category_chip(
     selected: bool,
     palette: &Palette,
 ) -> Response {
-    let text = if icon.is_empty() {
-        label.to_string()
+    let lit = crate::theme::brighten(color, 0.3);
+    let (fg, fill, hover_fill, stroke_c) = if selected {
+        (
+            crate::theme::readable_on(color),
+            color,
+            crate::theme::brighten(color, 0.1),
+            color,
+        )
     } else {
-        format!("{icon} {label}")
+        (
+            palette.text,
+            crate::theme::tint(color, 28),
+            crate::theme::tint(color, 70),
+            crate::theme::tint(lit, 130),
+        )
     };
-    let fill = if selected { color } else { palette.surface };
-    let fg = if selected {
-        crate::theme::readable_on(color)
-    } else {
-        palette.text
-    };
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).color(fg))
-            .fill(fill)
-            .stroke(Stroke::new(
-                1.0_f32,
-                if selected { color } else { palette.border },
-            ))
-            .corner_radius(crate::theme::control_rounding()),
-    )
+    match category_icon(icon) {
+        Some(ic) => pill_button_core(
+            ui,
+            label,
+            fg,
+            fill,
+            hover_fill,
+            stroke_c,
+            Some((ic, palette.surface)),
+        ),
+        None => {
+            let text = if icon.is_empty() {
+                label.to_string()
+            } else {
+                format!("{icon} {label}")
+            };
+            pill_button(ui, &text, fg, fill, hover_fill, stroke_c)
+        }
+    }
 }
 
 pub fn hours_stepper(ui: &mut Ui, hours: &mut f64, palette: &Palette) {
+    let quiet = |ui: &mut Ui, text: &str, fg: Color32| {
+        pill_button(
+            ui,
+            text,
+            fg,
+            palette.surface_alt,
+            palette.surface_hover,
+            palette.border,
+        )
+        .clicked()
+    };
     ui.horizontal(|ui| {
-        if ui.button("−").clicked() {
+        if quiet(ui, "−", palette.text) {
             *hours = (*hours - 0.25).max(0.25);
         }
         ui.add(
@@ -134,17 +390,12 @@ pub fn hours_stepper(ui: &mut Ui, hours: &mut f64, palette: &Palette) {
                 .fixed_decimals(2)
                 .suffix(" h"),
         );
-        if ui.button("+").clicked() {
+        if quiet(ui, "+", palette.text) {
             *hours = (*hours + 0.25).min(24.0);
         }
-        ui.separator();
+        ui.add_space(8.0);
         for preset in [0.5_f64, 1.0, 2.0] {
-            let text = fmt_hours(preset);
-            let b =
-                egui::Button::new(egui::RichText::new(format!("{text}h")).color(palette.text_dim))
-                    .fill(palette.surface)
-                    .corner_radius(CornerRadius::same(8));
-            if ui.add(b).clicked() {
+            if quiet(ui, &format!("{}h", fmt_hours(preset)), palette.text_dim) {
                 *hours = preset;
             }
         }
@@ -163,6 +414,7 @@ pub fn autocomplete_text(
         egui::TextEdit::singleline(text)
             .id(id)
             .hint_text(egui::RichText::new(hint).color(palette.text_dim))
+            .margin(egui::Margin::symmetric(12, 8))
             .desired_width(f32::INFINITY),
     );
 
@@ -175,9 +427,9 @@ pub fn autocomplete_text(
             .collect();
         if !matches.is_empty() {
             egui::Frame::NONE
-                .fill(palette.surface)
+                .fill(palette.surface_alt)
                 .stroke(Stroke::new(1.0_f32, palette.border))
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(CornerRadius::same(14))
                 .inner_margin(egui::Margin::same(4))
                 .show(ui, |ui| {
                     ui.set_width(response.rect.width());
@@ -269,18 +521,25 @@ pub fn background_gradient(ctx: &egui::Context, palette: &Palette) {
     painter.add(egui::Shape::mesh(mesh));
 }
 
-pub fn card_hit(ui: &mut Ui, rect: Rect, palette: &Palette, hovered_fill: bool) -> bool {
-    crate::theme::shadow(ui, rect, 12.0, 1.0);
+pub fn card_hit(
+    ui: &mut Ui,
+    rect: Rect,
+    palette: &Palette,
+    hovered_fill: bool,
+    radius: f32,
+) -> bool {
+    crate::theme::shadow(ui, rect, radius, 1.0);
     let hovered = ui.rect_contains_pointer(rect);
     let fill = if hovered && hovered_fill {
         palette.surface_hover
     } else {
         palette.surface
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
+    let r = CornerRadius::same(radius as u8);
+    ui.painter().rect_filled(rect, r, fill);
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(12),
+        r,
         Stroke::new(1.0_f32, palette.border),
         egui::StrokeKind::Inside,
     );
@@ -319,14 +578,14 @@ pub fn speech_bubble(ui: &mut Ui, bubble: &mut BubbleState, palette: &Palette) -
         bubble.text.chars().take(chars).collect()
     };
     let resp = egui::Frame::NONE
-        .fill(palette.surface_hover)
-        .stroke(Stroke::new(1.0_f32, palette.border))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::symmetric(10, 8))
+        .fill(palette.bubble)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(22))
+        .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.set_max_width(320.0);
             ui.add(
-                egui::Label::new(egui::RichText::new(shown).color(palette.text))
+                egui::Label::new(egui::RichText::new(shown).size(15.0).color(palette.text))
                     .wrap_mode(egui::TextWrapMode::Wrap),
             );
         })
