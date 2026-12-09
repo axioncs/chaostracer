@@ -48,8 +48,25 @@ impl Default for Palette {
 }
 
 impl Palette {
+    // Neutrals follow the accent: delta from the default accent, so the default palette is unchanged.
     pub fn with_accent(mut self, accent: Color32) -> Self {
+        let base = hex("#A78BFA");
+        let delta = [
+            i32::from(accent.r()) - i32::from(base.r()),
+            i32::from(accent.g()) - i32::from(base.g()),
+            i32::from(accent.b()) - i32::from(base.b()),
+        ];
+        self.bg = shifted(self.bg, delta, 0.20);
+        self.surface = shifted(self.surface, delta, 0.22);
+        self.surface_hover = shifted(self.surface_hover, delta, 0.25);
+        self.border = shifted(self.border, delta, 0.28);
+        self.text_dim = shifted(self.text_dim, delta, 0.12);
+        self.surface_alt = shifted(self.surface_alt, delta, 0.22);
+        self.bubble = shifted(self.bubble, delta, 0.30);
+        self.input = shifted(self.input, delta, 0.18);
+        self.input_border = shifted(self.input_border, delta, 0.28);
         self.accent = accent;
+        self.accent2 = hue_rotate(accent, 72.0);
         self
     }
 
@@ -70,6 +87,73 @@ impl Palette {
             self.gold
         }
     }
+}
+
+fn shifted(base: Color32, delta: [i32; 3], k: f32) -> Color32 {
+    let ch = |v: u8, d: i32| ((i32::from(v) + (d as f32 * k).round() as i32).clamp(0, 255)) as u8;
+    Color32::from_rgb(
+        ch(base.r(), delta[0]),
+        ch(base.g(), delta[1]),
+        ch(base.b(), delta[2]),
+    )
+}
+
+fn rgb_to_hsl(c: Color32) -> (f32, f32, f32) {
+    let r = f32::from(c.r()) / 255.0;
+    let g = f32::from(c.g()) / 255.0;
+    let b = f32::from(c.b()) / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let l = (max + min) / 2.0;
+    let s = if d == 0.0 {
+        0.0
+    } else if l < 0.5 {
+        d / (max + min)
+    } else {
+        d / (2.0 - max - min)
+    };
+    let h = if d == 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * ((g - b) / d % 6.0)
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    (if h < 0.0 { h + 360.0 } else { h }, s, l)
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> Color32 {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let ch = |v: f32| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgb(ch(r), ch(g), ch(b))
+}
+
+// Vivid secondary colour at a fixed hue offset, kept in a readable lightness band.
+fn hue_rotate(c: Color32, degrees: f32) -> Color32 {
+    let (h, s, l) = rgb_to_hsl(c);
+    hsl_to_rgb(
+        (h + degrees).rem_euclid(360.0),
+        s.clamp(0.55, 0.85),
+        l.clamp(0.55, 0.72),
+    )
 }
 
 pub fn is_valid_hex(s: &str) -> bool {
@@ -485,10 +569,38 @@ mod tests {
     }
 
     #[test]
-    fn accent_override_leaves_rest() {
-        let p = Palette::default().with_accent(Color32::RED);
-        assert_eq!(p.accent, Color32::RED);
-        assert_eq!(p.bg, hex("#15101D"));
+    fn accent_tints_neutrals_and_keeps_semantics() {
+        let d = Palette::default();
+        let same = Palette::default().with_accent(hex("#A78BFA"));
+        assert_eq!(same.bg, d.bg);
+        assert_eq!(same.surface, d.surface);
+        assert_eq!(same.border, d.border);
+        assert_eq!(same.input, d.input);
+
+        let red = Palette::default().with_accent(hex("#F87171"));
+        assert_eq!(red.accent, hex("#F87171"));
+        assert!(red.bg.r() > d.bg.r(), "bg follows accent hue: {red:?}");
+        assert!(red.bg.g() < d.bg.g());
+        assert!(red.border.r() > d.border.r());
+        assert!(red.bubble.r() > d.bubble.r());
+        assert_eq!(red.text, d.text);
+        assert_eq!(red.success, d.success);
+        assert_eq!(red.danger, d.danger);
+
+        let cyan = Palette::default().with_accent(hex("#38BDF8"));
+        assert!(cyan.bg.g() > d.bg.g(), "bg follows accent hue: {cyan:?}");
+        assert!(cyan.bg.b() >= d.bg.b());
+
+        assert_ne!(red.accent2, red.accent);
+        assert!(same.accent2.r() > 180 && same.accent2.b() > 120, "{same:?}");
+    }
+
+    #[test]
+    fn hue_rotation_moves_dominant_channel() {
+        let green = hue_rotate(Color32::RED, 120.0);
+        assert!(green.g() > green.r() && green.g() > green.b(), "{green:?}");
+        let blue = hue_rotate(Color32::RED, 240.0);
+        assert!(blue.b() > blue.r() && blue.b() > blue.g(), "{blue:?}");
     }
 
     #[test]

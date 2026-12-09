@@ -1246,7 +1246,8 @@ mod tests {
         let ctx = egui::Context::default();
         app.apply_theme(&ctx);
         assert_eq!(app.palette.accent, egui::Color32::RED);
-        assert_eq!(app.palette.bg, crate::theme::hex("#15101D"));
+        assert_ne!(app.palette.bg, crate::theme::hex("#15101D"));
+        assert!(app.palette.bg.r() > crate::theme::hex("#15101D").r());
         assert_eq!(app.palette.card_radius, 14.0);
         assert_eq!(app.palette.control_radius, 8.0);
         assert_eq!(ctx.style().visuals.hyperlink_color, egui::Color32::RED);

@@ -480,7 +480,8 @@ fn appearance_tab(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
         widgets::setting_row(ui, &pal, "Accent", "Preset colours.", |ui| {
             ui.horizontal_wrapped(|ui| {
                 for swatch in [
-                    "#A78BFA", "#F472B6", "#4ADE80", "#FBBF24", "#F87171", "#38BDF8",
+                    "#A78BFA", "#F472B6", "#F87171", "#FB923C", "#FBBF24", "#A3E635", "#4ADE80",
+                    "#2DD4BF", "#38BDF8", "#60A5FA", "#818CF8", "#E879F9",
                 ] {
                     let color = theme::hex(swatch);
                     let selected = app.config.accent.eq_ignore_ascii_case(swatch);
