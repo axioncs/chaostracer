@@ -223,7 +223,10 @@ fn quick_add(app: &mut App, ui: &mut Ui) {
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let pal = app.palette;
-    let compact = ui.available_width() < 1100.0;
+    let window_w = ui
+        .ctx()
+        .input(|i| i.viewport().inner_rect.map(|r| r.width()));
+    let compact = window_w.map_or_else(|| ui.available_width() < 1100.0, |w| w < 1100.0);
     let side_w = if compact { 340.0 } else { 420.0 };
     let entries = app.today_entries.clone();
 

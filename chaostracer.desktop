@@ -6,3 +6,4 @@ Exec=chaostracer
 Icon=chaostracer
 Terminal=false
 Categories=Utility;
+StartupWMClass=ChaosTracer

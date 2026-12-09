@@ -255,7 +255,7 @@ pub fn validate(file: &ExportFile) -> Result<()> {
     for e in &file.entries {
         NaiveDate::parse_from_str(&e.date, "%Y-%m-%d")
             .with_context(|| format!("invalid date '{}'", e.date))?;
-        if !e.hours.is_finite() || !(0.0..=24.0).contains(&e.hours) || e.hours == 0.0 {
+        if !e.hours.is_finite() || !(e.hours > 0.0 && e.hours <= 24.0) {
             bail!("entry hours must be in (0, 24]");
         }
         let key = (
@@ -369,19 +369,19 @@ pub fn dry_run(
                 counts.titles += 1;
             }
         }
-        let mut seen: HashSet<String> = db
-            .all_entry_rows()?
-            .into_iter()
-            .map(|e| {
-                db::entry_key(
+        let mut existing: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for e in db.all_entry_rows()? {
+            *existing
+                .entry(db::entry_key(
                     e.date,
                     &e.category_name,
                     &e.title_name,
                     e.hours,
                     e.note.as_deref(),
-                )
-            })
-            .collect();
+                ))
+                .or_insert(0) += 1;
+        }
         for e in &file.entries {
             let key = db::entry_key(
                 NaiveDate::parse_from_str(&e.date, "%Y-%m-%d")?,
@@ -390,10 +390,12 @@ pub fn dry_run(
                 e.hours,
                 e.note.as_deref(),
             );
-            if seen.insert(key) {
-                counts.entries += 1;
-            } else {
-                counts.skipped_entries += 1;
+            match existing.get_mut(&key) {
+                Some(n) if *n > 0 => {
+                    *n -= 1;
+                    counts.skipped_entries += 1;
+                }
+                _ => counts.entries += 1,
             }
         }
     }

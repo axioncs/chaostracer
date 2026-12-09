@@ -194,9 +194,24 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let ui = &mut cols[1];
             theme::card_frame(&palette, ui, |ui| {
                 ui.label(egui::RichText::new("Insights").strong());
-                let best = best_day(&cache.scores);
-                let worst = worst_day(&cache.scores);
-                let weekday = best_weekday(&cache.scores);
+                let best = best_day(
+                    &cache.scores,
+                    cache.from,
+                    cache.to,
+                    app.config.skip_empty_days,
+                );
+                let worst = worst_day(
+                    &cache.scores,
+                    cache.from,
+                    cache.to,
+                    app.config.skip_empty_days,
+                );
+                let weekday = best_weekday(
+                    &cache.scores,
+                    cache.from,
+                    cache.to,
+                    app.config.skip_empty_days,
+                );
                 ui.label(match best {
                     Some(d) => format!("Best day: {} · {:.0}", d.date.format("%b %-d"), d.score),
                     None => "Best day: —".to_string(),

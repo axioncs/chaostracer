@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod config;
 mod db;
@@ -15,15 +17,7 @@ use rand::Rng;
 
 fn demo_path() -> Option<PathBuf> {
     if std::env::args().skip(1).any(|a| a == "--demo") {
-        Some(
-            std::env::var("CHAOSTRACER_DB")
-                .ok()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    std::env::temp_dir()
-                        .join(format!("chaostracer-demo-{}.sqlite", std::process::id()))
-                }),
-        )
+        Some(std::env::temp_dir().join(format!("chaostracer-demo-{}.sqlite", std::process::id())))
     } else {
         None
     }
@@ -31,17 +25,10 @@ fn demo_path() -> Option<PathBuf> {
 
 fn demo_data_path() -> Option<PathBuf> {
     if std::env::args().skip(1).any(|a| a == "--demo-data") {
-        Some(
-            std::env::var("CHAOSTRACER_DB")
-                .ok()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    std::env::temp_dir().join(format!(
-                        "chaostracer-demo-data-{}.sqlite",
-                        std::process::id()
-                    ))
-                }),
-        )
+        Some(std::env::temp_dir().join(format!(
+            "chaostracer-demo-data-{}.sqlite",
+            std::process::id()
+        )))
     } else {
         None
     }
@@ -87,7 +74,7 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| std::path::Path::new("."))
         .to_path_buf();
     std::fs::create_dir_all(&log_dir)?;
-    let file_appender = tracing_appender::rolling::never(&log_dir, "chaostracer.log");
+    let file_appender = tracing_appender::rolling::daily(&log_dir, "chaostracer.log");
     let (non_blocking, _log_guard) = tracing_appender::non_blocking(file_appender);
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -103,43 +90,49 @@ fn main() -> anyhow::Result<()> {
         .clone()
         .or(demo_data.clone())
         .unwrap_or(db::default_db_path()?);
-    let db = db::Db::open(&db_path)?;
-    tracing::info!(?db_path, "database ready");
+    if demo.is_some() || demo_data.is_some() {
+        let db = db::Db::open(&db_path)?;
+        tracing::info!(?db_path, "database ready");
 
-    if let Some(path) = &demo_data {
-        if db.entry_count()? == 0 {
-            let n = seed_demo_data(&db, 120, Local::now().date_naive())?;
-            println!("seeded {n} demo entries into {}", path.display());
-        }
-    }
-
-    if demo.is_some() {
-        let cats = db.active_categories()?;
-        if let Some(cat) = cats.first() {
-            let title = db.ensure_title(cat.id, "Demo title")?;
-            let today = Local::now().date_naive();
-            if db.entries_for_date(today)?.is_empty() {
-                db.insert_entry(today, title, 2.0, Some("seeded by --demo"))?;
+        if let Some(path) = &demo_data {
+            if db.entry_count()? == 0 {
+                let n = seed_demo_data(&db, 120, Local::now().date_naive())?;
+                println!("seeded {n} demo entries into {}", path.display());
             }
-            let scores = db.day_scores(today, today, 4.0)?;
-            let score = scores.first().map(|d| d.score).unwrap_or(0.0);
-            println!(
-                "demo db: {}\ntoday ({}): score {:.1}",
-                db_path.display(),
-                today,
-                score
-            );
-        } else {
-            println!("demo db: {} (no categories seeded)", db_path.display());
         }
-        return Ok(());
+
+        if demo.is_some() {
+            let cats = db.active_categories()?;
+            if let Some(cat) = cats.first() {
+                let title = db.ensure_title(cat.id, "Demo title")?;
+                let today = Local::now().date_naive();
+                if db.entries_for_date(today)?.is_empty() {
+                    db.insert_entry(today, title, 2.0, Some("seeded by --demo"))?;
+                }
+                let target = config::Config::load_default()
+                    .map(|(c, _)| c.daily_target_hours)
+                    .unwrap_or(4.0);
+                let scores = db.day_scores(today, today, target)?;
+                let score = scores.first().map(|d| d.score).unwrap_or(0.0);
+                println!(
+                    "demo db: {}\ntoday ({}): score {:.1}",
+                    db_path.display(),
+                    today,
+                    score
+                );
+            } else {
+                println!("demo db: {} (no categories seeded)", db_path.display());
+            }
+            return Ok(());
+        }
     }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 800.0])
             .with_min_inner_size([960.0, 640.0])
-            .with_title("ChaosTracer"),
+            .with_title("ChaosTracer")
+            .with_app_id("chaostracer"),
         ..Default::default()
     };
     eframe::run_native(
@@ -150,6 +143,7 @@ fn main() -> anyhow::Result<()> {
                 db_path: db_path.clone(),
                 state: None,
                 fonts_ready: false,
+                error: None,
             }))
         }),
     )
@@ -161,10 +155,22 @@ struct StartupApp {
     db_path: PathBuf,
     state: Option<app::App>,
     fonts_ready: bool,
+    error: Option<String>,
 }
 
 impl eframe::App for StartupApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(error) = &self.error {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.label(format!("ChaosTracer failed to start\n\n{error}"));
+                    if ui.button("Close").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            });
+            return;
+        }
         if self.state.is_none() {
             match app::App::new(&self.db_path) {
                 Ok(a) => {
@@ -181,8 +187,7 @@ impl eframe::App for StartupApp {
                 Err(e) => {
                     tracing::error!("failed to start: {e:#}");
                     eprintln!("chaostracer: failed to start: {e:#}");
-                    let _ = frame;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.error = Some(format!("{e:#}"));
                     return;
                 }
             }

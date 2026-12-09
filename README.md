@@ -24,7 +24,7 @@ the binary with the Wayland/X11 libraries it needs. Asset lookup order is
 ## Usage
 
 - **Today** — quick-add bar at the bottom, score ring, entry cards and mascot.
-  Enter submits, Esc clears; the date field backfills older entries.
+  Enter submits, Esc clears. Older entries can be backfilled by editing an entry's date afterwards.
 - **Stats** — 7/30/90-day charts, heatmap, category donut and insights.
 - **Library** — collapsible category groups, status pills, search and sort,
   detail panel, rename, same-category merge and delete.
@@ -42,7 +42,7 @@ compact layout.
 - Database: `ProjectDirs` data dir / `chaostracer.sqlite` (override with
   `CHAOSTRACER_DB`).
 - Config: config dir / `config.toml` (override with `CHAOSTRACER_CONFIG`).
-- Log: `chaostracer.log` in the data dir.
+- Log: `chaostracer.log.<date>` (daily rotation) in the data dir.
 - Dialogues: config dir / `dialogues.toml`; the embedded copy is the fallback.
 - Backups and exports: `<data dir>/exports/`.
 

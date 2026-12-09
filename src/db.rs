@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -280,7 +280,7 @@ impl Db {
             "INSERT INTO categories (name, weight, daily_cap_h, color, icon, archived, sort_order)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
-                c.name,
+                c.name.trim(),
                 c.weight,
                 c.daily_cap_h,
                 c.color,
@@ -293,6 +293,11 @@ impl Db {
     }
     pub fn update_category(&self, c: &Category) -> Result<()> {
         check_name(&c.name)?;
+        if let Some(other) = self.category_by_name(&c.name)? {
+            if other.id != c.id {
+                anyhow::bail!("category name '{}' already exists", c.name.trim());
+            }
+        }
         #[cfg(test)]
         UPDATE_COUNT.with(|c| c.set(c.get() + 1));
         let n = self.conn().execute(
@@ -300,7 +305,7 @@ impl Db {
              icon = ?6, archived = ?7, sort_order = ?8 WHERE id = ?1",
             params![
                 c.id,
-                c.name,
+                c.name.trim(),
                 c.weight,
                 c.daily_cap_h,
                 c.color,
@@ -457,6 +462,17 @@ impl Db {
     }
     pub fn rename_title(&self, id: i64, name: &str) -> Result<()> {
         check_name(name)?;
+        let existing = self
+            .title(id)?
+            .ok_or_else(|| anyhow::anyhow!("rename title affected no rows"))?;
+        if let Some(other) = self.title_by_name_in_category(existing.category_id, name)? {
+            if other.id != id {
+                anyhow::bail!(
+                    "title name '{}' already exists in this category",
+                    name.trim()
+                );
+            }
+        }
         let n = self.conn().execute(
             "UPDATE titles SET name = ?2 WHERE id = ?1",
             params![id, name.trim()],
@@ -476,6 +492,19 @@ impl Db {
         }
         // Rolls back on error.
         let tx = self.conn().unchecked_transaction()?;
+        let cat_of = |id: i64| -> Result<Option<i64>> {
+            Ok(tx
+                .query_row("SELECT category_id FROM titles WHERE id = ?1", [id], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .optional()?)
+        };
+        let from_cat =
+            cat_of(from)?.ok_or_else(|| anyhow::anyhow!("title {from} does not exist"))?;
+        let to_cat = cat_of(to)?.ok_or_else(|| anyhow::anyhow!("title {to} does not exist"))?;
+        if from_cat != to_cat {
+            anyhow::bail!("titles are in different categories");
+        }
         tx.execute(
             "UPDATE entries SET title_id = ?2 WHERE title_id = ?1",
             params![from, to],
@@ -514,6 +543,51 @@ impl Db {
             ],
         )?;
         Ok(self.conn().last_insert_rowid())
+    }
+
+    pub fn add_entry_ensuring_title(
+        &self,
+        date: NaiveDate,
+        category_id: i64,
+        title_name: &str,
+        hours: f64,
+        note: Option<&str>,
+    ) -> Result<i64> {
+        check_hours(hours)?;
+        check_name(title_name)?;
+        let name = title_name.trim();
+        let tx = self.conn().unchecked_transaction()?;
+        let title_id = match tx
+            .query_row(
+                "SELECT id FROM titles WHERE category_id = ?1 AND name = ?2 COLLATE NOCASE",
+                params![category_id, name],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+        {
+            Some(id) => id,
+            None => {
+                tx.execute(
+                    "INSERT INTO titles (category_id, name, status) VALUES (?1, ?2, 'ongoing')",
+                    params![category_id, name],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        tx.execute(
+            "INSERT INTO entries (date, title_id, hours, note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                date.format("%Y-%m-%d").to_string(),
+                title_id,
+                hours,
+                note,
+                now_rfc3339()
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn restore_entry(&self, e: &Entry) -> Result<()> {
@@ -845,12 +919,13 @@ impl Db {
             }
         }
         for c in &payload.categories {
+            check_name(&c.name)?;
             let key = c.name.trim().to_lowercase();
             if let std::collections::hash_map::Entry::Vacant(entry) = cat_ids.entry(key) {
                 tx.execute(
                     "INSERT INTO categories (name, weight, daily_cap_h, color, icon, archived, sort_order)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![c.name, c.weight, c.daily_cap_h, c.color, c.icon, c.archived as i64, c.sort_order],
+                    params![c.name.trim(), c.weight, c.daily_cap_h, c.color, c.icon, c.archived as i64, c.sort_order],
                 )?;
                 entry.insert(tx.last_insert_rowid());
                 counts.categories += 1;
@@ -875,6 +950,8 @@ impl Db {
             }
         }
         for t in &payload.titles {
+            check_name(&t.name)?;
+            check_name(&t.category_name)?;
             let cat = t.category_name.trim().to_lowercase();
             let Some(&cid) = cat_ids.get(&cat) else {
                 anyhow::bail!(
@@ -887,14 +964,14 @@ impl Db {
             if let std::collections::hash_map::Entry::Vacant(entry) = title_ids.entry(key) {
                 tx.execute(
                     "INSERT INTO titles (category_id, name, status) VALUES (?1, ?2, ?3)",
-                    params![cid, t.name, t.status],
+                    params![cid, t.name.trim(), t.status],
                 )?;
                 entry.insert(tx.last_insert_rowid());
                 counts.titles += 1;
             }
         }
 
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut existing: HashMap<String, usize> = HashMap::new();
         if mode == ImportMode::Merge {
             let mut stmt = tx.prepare(
                 "SELECT t.name, c.name, e.date, e.hours, e.note FROM entries e
@@ -912,13 +989,15 @@ impl Db {
             })?;
             for row in rows {
                 let (title, cat, date, hours, note) = row?;
-                seen.insert(entry_key(
-                    parse_date(&date)?,
-                    &cat,
-                    &title,
-                    hours,
-                    note.as_deref(),
-                ));
+                *existing
+                    .entry(entry_key(
+                        parse_date(&date)?,
+                        &cat,
+                        &title,
+                        hours,
+                        note.as_deref(),
+                    ))
+                    .or_insert(0) += 1;
             }
         }
         for e in &payload.entries {
@@ -929,9 +1008,15 @@ impl Db {
                 e.hours,
                 e.note.as_deref(),
             );
-            if seen.contains(&key) {
-                counts.skipped_entries += 1;
-                continue;
+            if mode == ImportMode::Merge {
+                match existing.get_mut(&key) {
+                    Some(n) if *n > 0 => {
+                        *n -= 1;
+                        counts.skipped_entries += 1;
+                        continue;
+                    }
+                    _ => {}
+                }
             }
             let lookup = (
                 e.category_name.trim().to_lowercase(),
@@ -948,7 +1033,6 @@ impl Db {
                 "INSERT INTO entries (date, title_id, hours, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![e.date.format("%Y-%m-%d").to_string(), tid, e.hours, e.note, now_rfc3339()],
             )?;
-            seen.insert(key);
             counts.entries += 1;
         }
 
@@ -1375,6 +1459,54 @@ mod tests {
         let entries = db.entries_for_date(d(2026, 11, 20)).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].title_id, a);
+    }
+
+    #[test]
+    fn rename_title_rejects_case_insensitive_collision() {
+        let db = db();
+        let cat = db.categories().unwrap()[0].id;
+        let a = db.ensure_title(cat, "Alpha").unwrap();
+        let b = db.ensure_title(cat, "Beta").unwrap();
+        assert!(db.rename_title(a, "beta").is_err());
+        assert_eq!(db.title(a).unwrap().unwrap().name, "Alpha");
+        db.rename_title(a, "alpha").unwrap();
+        assert_eq!(db.title(a).unwrap().unwrap().name, "alpha");
+        assert_eq!(db.title(b).unwrap().unwrap().name, "Beta");
+    }
+
+    #[test]
+    fn merge_titles_rejects_cross_category_and_missing_source() {
+        let db = db();
+        let cats = db.categories().unwrap();
+        let a = db.ensure_title(cats[0].id, "A").unwrap();
+        let b = db.ensure_title(cats[1].id, "B").unwrap();
+        db.insert_entry(d(2026, 11, 20), a, 1.0, None).unwrap();
+        assert!(db.merge_titles(a, b).is_err());
+        assert!(db.merge_titles(a + 10_000, a).is_err());
+        assert!(db.title(a).unwrap().is_some());
+        assert_eq!(db.entries_for_date(d(2026, 11, 20)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn add_entry_ensuring_title_is_atomic_on_bad_hours() {
+        let db = db();
+        let cat = db.categories().unwrap()[0].id;
+        assert!(db
+            .add_entry_ensuring_title(d(2026, 11, 20), cat, "Ghost", 0.0, None)
+            .is_err());
+        assert!(db
+            .title_by_name_in_category(cat, "Ghost")
+            .unwrap()
+            .is_none());
+        let id = db
+            .add_entry_ensuring_title(d(2026, 11, 20), cat, "Real", 1.5, None)
+            .unwrap();
+        let again = db
+            .add_entry_ensuring_title(d(2026, 11, 20), cat, "real", 1.0, None)
+            .unwrap();
+        assert_ne!(id, again);
+        assert_eq!(db.titles(cat).unwrap().len(), 1);
+        assert_eq!(db.entry_count().unwrap(), 2);
     }
 
     #[test]

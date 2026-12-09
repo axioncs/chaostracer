@@ -399,26 +399,39 @@ impl App {
             return;
         }
         let from = to - chrono::Duration::days(i64::from(range.days()) - 1);
-        let scores = self
-            .db
-            .day_scores(from, to, self.config.daily_target_hours)
-            .unwrap_or_default();
-        let counts = self.db.counts_per_date(from, to).unwrap_or_default();
-        let hours = self.db.hours_per_category(from, to).unwrap_or_default();
-        let heatmap_from = to - chrono::Duration::days(181);
-        let heatmap_counts = self
-            .db
-            .counts_per_date(heatmap_from, to)
-            .unwrap_or_default();
-        self.stats_cache = Some(StatsCache {
-            range,
-            from,
-            to,
-            scores,
-            counts,
-            hours,
-            heatmap_counts,
-        });
+        let load = || -> anyhow::Result<StatsCache> {
+            let scores = self
+                .db
+                .day_scores(from, to, self.config.daily_target_hours)?;
+            let counts = self.db.counts_per_date(from, to)?;
+            let hours = self.db.hours_per_category(from, to)?;
+            let heatmap_from = to - chrono::Duration::days(181);
+            let heatmap_counts = self.db.counts_per_date(heatmap_from, to)?;
+            Ok(StatsCache {
+                range,
+                from,
+                to,
+                scores,
+                counts,
+                hours,
+                heatmap_counts,
+            })
+        };
+        match load() {
+            Ok(cache) => self.stats_cache = Some(cache),
+            Err(e) => {
+                self.push_error(format!("Stats failed to load: {e}"));
+                self.stats_cache = Some(StatsCache {
+                    range,
+                    from,
+                    to,
+                    scores: Vec::new(),
+                    counts: HashMap::new(),
+                    hours: Vec::new(),
+                    heatmap_counts: HashMap::new(),
+                });
+            }
+        }
     }
 
     pub fn today(&self) -> NaiveDate {
@@ -463,8 +476,10 @@ impl App {
             self.quick_add.validation = Some("Enter a title.".to_string());
             return false;
         }
-        if !(0.0..=24.0).contains(&self.quick_add.hours) || !self.quick_add.hours.is_finite() {
-            self.quick_add.validation = Some("Hours must be between 0 and 24.".to_string());
+        if !self.quick_add.hours.is_finite()
+            || !(self.quick_add.hours > 0.0 && self.quick_add.hours <= 24.0)
+        {
+            self.quick_add.validation = Some("Hours must be in (0, 24].".to_string());
             return false;
         }
         let date = self.today();
@@ -475,10 +490,9 @@ impl App {
         let prev_best =
             crate::scoring::streak(&self.day_scores, self.today(), self.config.streak_threshold)
                 .best;
-        let result = (|| -> anyhow::Result<i64> {
-            let title_id = self.db.ensure_title(category_id, &title)?;
-            self.db.insert_entry(date, title_id, hours, None)
-        })();
+        let result = self
+            .db
+            .add_entry_ensuring_title(date, category_id, &title, hours, None);
 
         match result {
             Ok(id) => {
@@ -577,8 +591,8 @@ impl App {
     }
 
     pub fn save_edit(&mut self, edit: EditState) {
-        if !(0.0..=24.0).contains(&edit.hours) || !edit.hours.is_finite() {
-            self.push_toast("Hours must be between 0 and 24.");
+        if !edit.hours.is_finite() || !(edit.hours > 0.0 && edit.hours <= 24.0) {
+            self.push_toast("Hours must be in (0, 24].");
             return;
         }
         let entry = Entry {
@@ -1077,6 +1091,25 @@ mod tests {
     }
 
     #[test]
+    fn quick_add_zero_hours_rejected_without_orphan_title() {
+        let mut app = test_app("zero-hours");
+        let cat = app.db.categories().unwrap()[0].id;
+        app.quick_add.title = "Zero".into();
+        app.quick_add.hours = 0.0;
+        assert!(!app.submit_quick_add());
+        assert_eq!(
+            app.quick_add.validation.as_deref(),
+            Some("Hours must be in (0, 24].")
+        );
+        assert!(app
+            .db
+            .title_by_name_in_category(cat, "Zero")
+            .unwrap()
+            .is_none());
+        assert_eq!(app.entry_count, 0);
+    }
+
+    #[test]
     fn delete_then_undo_restores_exact_entry() {
         let mut app = test_app("undo");
         app.quick_add.title = "Undo Me".into();
@@ -1562,6 +1595,51 @@ mod tests {
         let applied2 = crate::export::apply(&mut app, &file, &second).unwrap();
         assert_eq!(applied2.entries, 0);
         assert_eq!(app.entry_count, before);
+    }
+
+    #[test]
+    fn import_preserves_identical_twin_entries() {
+        let mut app = test_app("twins");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Twins").unwrap();
+        app.db.insert_entry(app.today(), title, 1.0, None).unwrap();
+        app.db.insert_entry(app.today(), title, 1.0, None).unwrap();
+        let dir = exp_dir("twins");
+        let path = exp_file(&app, &dir, "export.json");
+        let file = crate::export::load(&path).unwrap();
+        assert_eq!(file.entries.len(), 2);
+
+        let replace =
+            crate::export::dry_run(&app.db, &app.config, &file, crate::db::ImportMode::Replace)
+                .unwrap();
+        assert_eq!(replace.counts.entries, 2);
+        assert_eq!(replace.counts.skipped_entries, 0);
+        let applied = crate::export::apply(&mut app, &file, &replace).unwrap();
+        assert_eq!(applied, replace.counts);
+        assert_eq!(app.entry_count, 2);
+
+        let mut target = test_app("twins-target");
+        let merge = crate::export::dry_run(
+            &target.db,
+            &target.config,
+            &file,
+            crate::db::ImportMode::Merge,
+        )
+        .unwrap();
+        assert_eq!(merge.counts.entries, 2);
+        assert_eq!(merge.counts.skipped_entries, 0);
+        crate::export::apply(&mut target, &file, &merge).unwrap();
+        assert_eq!(target.entry_count, 2);
+
+        let again = crate::export::dry_run(
+            &target.db,
+            &target.config,
+            &file,
+            crate::db::ImportMode::Merge,
+        )
+        .unwrap();
+        assert_eq!(again.counts.entries, 0);
+        assert_eq!(again.counts.skipped_entries, 2);
     }
 
     #[test]

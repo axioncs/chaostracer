@@ -141,7 +141,25 @@ impl Config {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create config directory {}", parent.display()))?;
         }
-        std::fs::write(path, self.to_toml()?).with_context(|| format!("write {}", path.display()))
+        let text = self.to_toml()?;
+        let tmp = path.with_extension("toml.tmp");
+        {
+            let mut file =
+                std::fs::File::create(&tmp).with_context(|| format!("write {}", tmp.display()))?;
+            use std::io::Write;
+            file.write_all(text.as_bytes())
+                .with_context(|| format!("write {}", tmp.display()))?;
+            file.sync_all()
+                .with_context(|| format!("write {}", tmp.display()))?;
+        }
+        std::fs::rename(&tmp, path).with_context(|| format!("write {}", path.display()))?;
+        #[cfg(unix)]
+        if let Some(parent) = path.parent() {
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+        Ok(())
     }
 
     pub fn load_default() -> Result<(Self, PathBuf)> {
@@ -213,6 +231,7 @@ mod tests {
             ..Config::default()
         };
         c.save(&p).unwrap();
+        assert!(!p.with_extension("toml.tmp").exists());
         let back = Config::load(&p).unwrap();
         assert_eq!(back, c);
         let _ = std::fs::remove_file(&p);

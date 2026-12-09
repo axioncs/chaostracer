@@ -144,29 +144,74 @@ pub fn streak(scores: &[DayScore], today: NaiveDate, threshold: f64) -> Streak {
     }
 }
 
-pub fn best_day(scores: &[DayScore]) -> Option<DayScore> {
-    scores.iter().copied().reduce(|a, b| {
-        if b.score > a.score || (b.score == a.score && b.date < a.date) {
-            b
-        } else {
-            a
+fn days_in_range(
+    scores: &[DayScore],
+    from: NaiveDate,
+    to: NaiveDate,
+    skip_empty: bool,
+) -> Vec<DayScore> {
+    if from > to {
+        return Vec::new();
+    }
+    let map = by_date(scores);
+    let mut out = Vec::new();
+    let mut d = from;
+    while d <= to {
+        match map.get(&d) {
+            Some(s) => out.push(DayScore { date: d, score: *s }),
+            None if !skip_empty => out.push(DayScore {
+                date: d,
+                score: 0.0,
+            }),
+            None => {}
         }
-    })
+        d += Duration::days(1);
+    }
+    out
 }
 
-pub fn worst_day(scores: &[DayScore]) -> Option<DayScore> {
-    scores.iter().copied().reduce(|a, b| {
-        if b.score < a.score || (b.score == a.score && b.date < a.date) {
-            b
-        } else {
-            a
-        }
-    })
+pub fn best_day(
+    scores: &[DayScore],
+    from: NaiveDate,
+    to: NaiveDate,
+    skip_empty: bool,
+) -> Option<DayScore> {
+    days_in_range(scores, from, to, skip_empty)
+        .into_iter()
+        .reduce(|a, b| {
+            if b.score > a.score || (b.score == a.score && b.date < a.date) {
+                b
+            } else {
+                a
+            }
+        })
 }
 
-pub fn best_weekday(scores: &[DayScore]) -> Option<(Weekday, f64)> {
+pub fn worst_day(
+    scores: &[DayScore],
+    from: NaiveDate,
+    to: NaiveDate,
+    skip_empty: bool,
+) -> Option<DayScore> {
+    days_in_range(scores, from, to, skip_empty)
+        .into_iter()
+        .reduce(|a, b| {
+            if b.score < a.score || (b.score == a.score && b.date < a.date) {
+                b
+            } else {
+                a
+            }
+        })
+}
+
+pub fn best_weekday(
+    scores: &[DayScore],
+    from: NaiveDate,
+    to: NaiveDate,
+    skip_empty: bool,
+) -> Option<(Weekday, f64)> {
     let mut acc: HashMap<Weekday, (f64, u32)> = HashMap::new();
-    for d in scores {
+    for d in days_in_range(scores, from, to, skip_empty) {
         let e = acc.entry(d.date.weekday()).or_insert((0.0, 0));
         e.0 += d.score;
         e.1 += 1;
@@ -209,9 +254,10 @@ mod tests {
         close(all_time_avg(&[], today, false), 0.0);
         close(ema(&[], today, 0.2, false), 0.0);
         assert_eq!(streak(&[], today, 60.0), Streak::default());
-        assert!(best_day(&[]).is_none());
-        assert!(worst_day(&[]).is_none());
-        assert!(best_weekday(&[]).is_none());
+        assert!(best_day(&[], today, today, true).is_none());
+        assert!(worst_day(&[], today, today, true).is_none());
+        assert!(best_weekday(&[], today, today, true).is_none());
+        assert!(best_day(&[], today, today - Duration::days(1), false).is_none());
     }
 
     #[test]
@@ -353,15 +399,40 @@ mod tests {
             ds(d(2026, 11, 2), 90.0),
             ds(d(2026, 11, 3), 10.0),
         ];
-        assert_eq!(best_day(&s).unwrap().date, d(2026, 11, 2));
-        assert_eq!(worst_day(&s).unwrap().date, d(2026, 11, 3));
+        let (from, to) = (d(2026, 11, 1), d(2026, 11, 3));
+        assert_eq!(best_day(&s, from, to, false).unwrap().date, d(2026, 11, 2));
+        assert_eq!(worst_day(&s, from, to, false).unwrap().date, d(2026, 11, 3));
     }
 
     #[test]
     fn best_day_tie_prefers_earlier() {
         let s = [ds(d(2026, 11, 5), 50.0), ds(d(2026, 11, 2), 50.0)];
-        assert_eq!(best_day(&s).unwrap().date, d(2026, 11, 2));
-        assert_eq!(worst_day(&s).unwrap().date, d(2026, 11, 2));
+        let (from, to) = (d(2026, 11, 2), d(2026, 11, 5));
+        assert_eq!(best_day(&s, from, to, true).unwrap().date, d(2026, 11, 2));
+        assert_eq!(worst_day(&s, from, to, true).unwrap().date, d(2026, 11, 2));
+    }
+
+    #[test]
+    fn worst_day_includes_zero_days_unless_skipped() {
+        let s = [ds(d(2026, 11, 2), 90.0), ds(d(2026, 11, 4), 10.0)];
+        let (from, to) = (d(2026, 11, 1), d(2026, 11, 4));
+        let worst = worst_day(&s, from, to, false).unwrap();
+        assert_eq!(worst.date, d(2026, 11, 1));
+        close(worst.score, 0.0);
+        assert_eq!(worst_day(&s, from, to, true).unwrap().date, d(2026, 11, 4));
+        assert_eq!(best_day(&s, from, to, false).unwrap().date, d(2026, 11, 2));
+    }
+
+    #[test]
+    fn best_weekday_counts_zero_days_unless_skipped() {
+        let s = [ds(d(2026, 11, 2), 100.0)];
+        let (from, to) = (d(2026, 11, 2), d(2026, 11, 9));
+        let (w, m) = best_weekday(&s, from, to, false).unwrap();
+        assert_eq!(w, Weekday::Mon);
+        close(m, 50.0);
+        let (w, m) = best_weekday(&s, from, to, true).unwrap();
+        assert_eq!(w, Weekday::Mon);
+        close(m, 100.0);
     }
 
     #[test]
@@ -371,7 +442,7 @@ mod tests {
             ds(d(2026, 11, 9), 60.0), // Mon mean 50
             ds(d(2026, 11, 3), 80.0), // Tue mean 80
         ];
-        let (w, m) = best_weekday(&s).unwrap();
+        let (w, m) = best_weekday(&s, d(2026, 11, 2), d(2026, 11, 9), true).unwrap();
         assert_eq!(w, Weekday::Tue);
         close(m, 80.0);
     }
