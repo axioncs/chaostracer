@@ -776,6 +776,13 @@ lines = ["low"]
             Mood::Ecstatic,
         ] {
             assert!(p.has_mood(mood), "missing mood {}", mood.key());
+            let lines = &p.data.mood[mood.key()].lines;
+            assert!(
+                lines.len() >= 10,
+                "mood {} has {} lines",
+                mood.key(),
+                lines.len()
+            );
         }
         for key in [
             "on_log_high_weight",
