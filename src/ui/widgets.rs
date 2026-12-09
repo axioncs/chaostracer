@@ -187,7 +187,44 @@ pub fn pill_button(
     hover_fill: Color32,
     stroke: Color32,
 ) -> Response {
-    pill_button_core(ui, text, fg, fill, hover_fill, stroke, None)
+    pill_button_core(
+        ui,
+        text,
+        fg,
+        fill,
+        hover_fill,
+        stroke,
+        PillExtras::default(),
+    )
+}
+
+pub fn pill_button_wide(
+    ui: &mut Ui,
+    text: &str,
+    fg: Color32,
+    fill: Color32,
+    hover_fill: Color32,
+    stroke: Color32,
+    width: f32,
+) -> Response {
+    pill_button_core(
+        ui,
+        text,
+        fg,
+        fill,
+        hover_fill,
+        stroke,
+        PillExtras {
+            fixed_width: Some(width),
+            ..Default::default()
+        },
+    )
+}
+
+#[derive(Default)]
+struct PillExtras {
+    icon: Option<(CategoryIcon, Color32)>,
+    fixed_width: Option<f32>,
 }
 
 fn pill_button_core(
@@ -197,15 +234,19 @@ fn pill_button_core(
     fill: Color32,
     hover_fill: Color32,
     stroke: Color32,
-    icon: Option<(CategoryIcon, Color32)>,
+    extras: PillExtras,
 ) -> Response {
     let galley = ui.painter().layout_no_wrap(
         text.to_string(),
         FontId::new(crate::theme::fs(14.0), crate::theme::bold_family()),
         fg,
     );
-    let icon_w = if icon.is_some() { 24.0 } else { 0.0 };
-    let size = Vec2::new((galley.size().x + 26.0 + icon_w).max(32.0), 32.0);
+    let icon_w = if extras.icon.is_some() { 24.0 } else { 0.0 };
+    let width = extras
+        .fixed_width
+        .unwrap_or(galley.size().x + 26.0 + icon_w)
+        .max(32.0);
+    let size = Vec2::new(width, 32.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let bg = if resp.is_pointer_button_down_on() {
@@ -223,8 +264,12 @@ fn pill_button_core(
         Stroke::new(1.0_f32, stroke),
         egui::StrokeKind::Inside,
     );
-    let mut x = rect.center().x - (galley.size().x + icon_w) * 0.5;
-    if let Some((icon, backdrop)) = icon {
+    let mut x = if extras.fixed_width.is_some() {
+        rect.min.x + 14.0
+    } else {
+        rect.center().x - (galley.size().x + icon_w) * 0.5
+    };
+    if let Some((icon, backdrop)) = extras.icon {
         paint_category_icon_shape(
             ui.painter(),
             Rect::from_min_size(egui::pos2(x, rect.center().y - 9.0), Vec2::splat(18.0)),
@@ -248,6 +293,101 @@ fn pill_button_core(
         );
     }
     resp
+}
+
+pub fn toggle_switch(ui: &mut Ui, value: &mut bool, palette: &Palette) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, 26.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        *value = !*value;
+    }
+    let (bg, thumb) = if *value {
+        (palette.accent, crate::theme::readable_on(palette.accent))
+    } else {
+        (palette.surface_hover, palette.text_dim)
+    };
+    ui.painter()
+        .rect_filled(rect, crate::theme::pill_rounding(), bg);
+    let cx = if *value {
+        rect.right() - 13.0
+    } else {
+        rect.left() + 13.0
+    };
+    ui.painter().add(egui::Shape::circle_filled(
+        egui::pos2(cx, rect.center().y),
+        9.0,
+        thumb,
+    ));
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            crate::theme::pill_rounding(),
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    resp
+}
+
+pub fn segmented(
+    ui: &mut Ui,
+    options: &[&str],
+    selected: usize,
+    palette: &Palette,
+) -> Option<usize> {
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        for (i, option) in options.iter().enumerate() {
+            let resp = if i == selected {
+                pill_button(
+                    ui,
+                    option,
+                    crate::theme::readable_on(palette.accent),
+                    palette.accent,
+                    crate::theme::brighten(palette.accent, 0.1),
+                    palette.accent,
+                )
+            } else {
+                pill_button(
+                    ui,
+                    option,
+                    palette.text_dim,
+                    palette.surface_alt,
+                    palette.surface_hover,
+                    palette.border,
+                )
+            };
+            if resp.clicked() {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
+}
+
+pub fn setting_row(
+    ui: &mut Ui,
+    palette: &Palette,
+    label: &str,
+    hint: &str,
+    add: impl FnOnce(&mut Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(210.0);
+            ui.label(egui::RichText::new(label).color(palette.text));
+            if !hint.is_empty() {
+                ui.label(
+                    egui::RichText::new(hint)
+                        .size(crate::theme::fs(12.0))
+                        .color(palette.text_dim),
+                );
+            }
+        });
+        ui.add_space(12.0);
+        add(ui);
+    });
+    ui.add_space(8.0);
 }
 
 pub fn logo(ui: &mut Ui, size: f32, palette: &Palette) {
@@ -354,7 +494,10 @@ pub fn category_chip(
             fill,
             hover_fill,
             stroke_c,
-            Some((ic, palette.surface)),
+            PillExtras {
+                icon: Some((ic, palette.surface)),
+                ..Default::default()
+            },
         ),
         None => {
             let text = if icon.is_empty() {

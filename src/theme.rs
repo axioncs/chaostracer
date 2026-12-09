@@ -156,6 +156,20 @@ pub fn card_frame(pal: &Palette, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::
         .show(ui, add);
 }
 
+pub fn section_card(
+    pal: &Palette,
+    ui: &mut egui::Ui,
+    title: &str,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    card_frame(pal, ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(heavy(title).size(fs(17.0)).color(pal.text));
+        ui.add_space(8.0);
+        add(ui);
+    });
+}
+
 pub fn shadow(ui: &mut egui::Ui, rect: egui::Rect, radius: f32, strength: f32) {
     let painter = ui.painter();
     const LAYERS: [(f32, u8); 4] = [(6.0, 8), (4.0, 12), (2.0, 18), (0.0, 26)];
