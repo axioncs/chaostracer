@@ -322,9 +322,7 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
         .inner_margin(egui::Margin::same(20))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if let Some(b) = bubble.as_mut() {
-                widgets::speech_bubble(ui, b, &pal);
-            }
+            let panel_rect = ui.available_rect_before_wrap();
             ui.add_space(6.0);
 
             let chips_h = if dev { 118.0 } else { 0.0 };
@@ -418,6 +416,9 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
                 );
             }
             confetti.draw(ui.painter());
+            if let Some(b) = bubble.as_mut() {
+                widgets::speech_bubble_at(ui, b, &pal, sprite_rect, panel_rect);
+            }
 
             if dev {
                 ui.add_space(6.0);

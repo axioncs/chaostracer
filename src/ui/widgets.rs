@@ -718,7 +718,13 @@ impl BubbleState {
     }
 }
 
-pub fn speech_bubble(ui: &mut Ui, bubble: &mut BubbleState, palette: &Palette) -> bool {
+pub fn speech_bubble_at(
+    ui: &mut Ui,
+    bubble: &mut BubbleState,
+    palette: &Palette,
+    sprite_rect: Rect,
+    bounds: Rect,
+) -> bool {
     let elapsed = bubble.started.elapsed().as_secs_f32();
     let chars = (elapsed * 40.0) as usize;
     if !bubble.skipped {
@@ -729,24 +735,45 @@ pub fn speech_bubble(ui: &mut Ui, bubble: &mut BubbleState, palette: &Palette) -
     } else {
         bubble.text.chars().take(chars).collect()
     };
-    let resp = egui::Frame::NONE
-        .fill(palette.bubble)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(22))
-        .inner_margin(egui::Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            ui.set_max_width(320.0);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(shown)
-                        .size(crate::theme::fs(15.0))
-                        .color(palette.text),
-                )
-                .wrap_mode(egui::TextWrapMode::Wrap),
-            );
-        })
-        .response;
-    if resp.clicked() {
+    let wrap_w = (bounds.width() - 48.0).clamp(72.0, 288.0);
+    let galley = ui.painter().layout(
+        shown,
+        egui::FontId::new(crate::theme::fs(15.0), egui::FontFamily::Proportional),
+        palette.text,
+        wrap_w,
+    );
+    let size = galley.size() + Vec2::new(32.0, 24.0);
+    let lo = bounds.left() + size.x * 0.5 + 2.0;
+    let hi = bounds.right() - size.x * 0.5 - 2.0;
+    let cx = if lo <= hi {
+        sprite_rect.center().x.clamp(lo, hi)
+    } else {
+        bounds.center().x
+    };
+    let top = (sprite_rect.top() - 12.0 - size.y).max(bounds.top() + 4.0);
+    let rect = Rect::from_min_size(egui::pos2(cx - size.x * 0.5, top), size);
+    let painter = ui.painter();
+    if rect.bottom() < sprite_rect.top() - 2.0 {
+        let tip_x = sprite_rect
+            .center()
+            .x
+            .clamp(rect.left() + 12.0, rect.right() - 12.0);
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(tip_x - 9.0, rect.bottom() - 4.0),
+                egui::pos2(tip_x + 9.0, rect.bottom() - 4.0),
+                egui::pos2(tip_x, sprite_rect.top() - 3.0),
+            ],
+            palette.bubble,
+            Stroke::NONE,
+        ));
+    }
+    painter.rect_filled(rect, CornerRadius::same(18), palette.bubble);
+    painter.galley(rect.min + Vec2::new(16.0, 12.0), galley, palette.text);
+    if ui
+        .interact(rect, ui.id().with("speech-bubble"), egui::Sense::click())
+        .clicked()
+    {
         bubble.skipped = true;
     }
     !bubble.skipped
