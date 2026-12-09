@@ -4,7 +4,7 @@ use egui::Ui;
 use egui_extras::{Size, StripBuilder};
 
 use crate::app::App;
-use crate::config::Density;
+use crate::config::{Config, Density};
 use crate::model::Category;
 use crate::theme;
 use crate::ui::widgets;
@@ -53,9 +53,42 @@ pub struct CategoryDraft {
     pub has_cap: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppearanceDraft {
+    pub ui_scale: f64,
+    pub text_scale: f64,
+    pub density: Density,
+    pub accent: String,
+    pub card_radius: f64,
+    pub reduce_motion: bool,
+}
+
+impl AppearanceDraft {
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            ui_scale: config.ui_scale,
+            text_scale: config.text_scale,
+            density: config.density,
+            accent: config.accent.clone(),
+            card_radius: config.card_radius,
+            reduce_motion: config.reduce_motion,
+        }
+    }
+
+    pub fn apply_to(&self, config: &mut Config) {
+        config.ui_scale = self.ui_scale;
+        config.text_scale = self.text_scale;
+        config.density = self.density;
+        config.accent = self.accent.clone();
+        config.card_radius = self.card_radius;
+        config.reduce_motion = self.reduce_motion;
+    }
+}
+
 #[derive(Default)]
 pub struct SettingsUi {
     pub tab: SettingsTab,
+    pub appearance: Option<AppearanceDraft>,
     pub drafts: Vec<CategoryDraft>,
     pub new_name: String,
     pub rename: Option<(i64, String)>,
@@ -102,15 +135,6 @@ pub fn commit_config(app: &mut App, ctx: &egui::Context, recompute: bool) {
 fn save_on_release(resp: &egui::Response, app: &mut App, ctx: &egui::Context, recompute: bool) {
     if resp.drag_stopped() || resp.lost_focus() {
         commit_config(app, ctx, recompute);
-    }
-}
-
-fn commit_on_release(resp: &egui::Response, app: &mut App, ctx: &egui::Context) {
-    if resp.changed() {
-        app.apply_theme(ctx);
-    }
-    if resp.drag_stopped() || resp.lost_focus() {
-        commit_config(app, ctx, false);
     }
 }
 
@@ -440,29 +464,32 @@ fn scoring_tab(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
 
 fn appearance_tab(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
     let pal = app.palette;
+    if app.settings.appearance.is_none() {
+        app.settings.appearance = Some(AppearanceDraft::from_config(&app.config));
+    }
+    let mut draft = app.settings.appearance.clone().unwrap();
+    let dirty = draft != AppearanceDraft::from_config(&app.config);
+    let mut apply = false;
+    let mut revert = false;
     theme::section_card(&pal, ui, "Appearance", |ui| {
         widgets::setting_row(ui, &pal, "UI scale", "Scales the whole interface.", |ui| {
-            let resp = ui.add(
-                egui::Slider::new(&mut app.config.ui_scale, 0.8..=2.0)
+            ui.add(
+                egui::Slider::new(&mut draft.ui_scale, 0.8..=2.0)
                     .step_by(0.1)
                     .custom_formatter(percent),
             );
-            commit_on_release(&resp, app, ctx);
             if ui.button("Reset").clicked() {
-                app.config.ui_scale = 1.0;
-                commit_config(app, ctx, false);
+                draft.ui_scale = 1.0;
             }
         });
         widgets::setting_row(ui, &pal, "Text size", "Scales text only.", |ui| {
-            let resp = ui.add(
-                egui::Slider::new(&mut app.config.text_scale, 0.85..=1.3)
+            ui.add(
+                egui::Slider::new(&mut draft.text_scale, 0.85..=1.3)
                     .step_by(0.05)
                     .custom_formatter(percent),
             );
-            commit_on_release(&resp, app, ctx);
             if ui.button("Reset").clicked() {
-                app.config.text_scale = 1.0;
-                commit_config(app, ctx, false);
+                draft.text_scale = 1.0;
             }
         });
         widgets::setting_row(ui, &pal, "Density", "Spacing between controls.", |ui| {
@@ -470,11 +497,10 @@ fn appearance_tab(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
             let labels = ["Compact", "Comfortable", "Spacious"];
             let selected = densities
                 .iter()
-                .position(|d| *d == app.config.density)
+                .position(|d| *d == draft.density)
                 .unwrap_or(1);
             if let Some(i) = widgets::segmented(ui, &labels, selected, &pal) {
-                app.config.density = densities[i];
-                commit_config(app, ctx, false);
+                draft.density = densities[i];
             }
         });
         widgets::setting_row(ui, &pal, "Accent", "Preset colours.", |ui| {
@@ -484,34 +510,24 @@ fn appearance_tab(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
                     "#2DD4BF", "#38BDF8", "#60A5FA", "#818CF8", "#E879F9",
                 ] {
                     let color = theme::hex(swatch);
-                    let selected = app.config.accent.eq_ignore_ascii_case(swatch);
+                    let selected = draft.accent.eq_ignore_ascii_case(swatch);
                     let btn = egui::Button::new("    ")
                         .fill(color)
                         .stroke(egui::Stroke::new(
                             if selected { 2.0_f32 } else { 1.0_f32 },
-                            if selected {
-                                app.palette.text
-                            } else {
-                                app.palette.border
-                            },
+                            if selected { pal.text } else { pal.border },
                         ))
                         .corner_radius(theme::control_rounding(&pal));
                     if ui.add(btn).on_hover_text(swatch).clicked() {
-                        app.config.accent = swatch.to_string();
-                        commit_config(app, ctx, false);
+                        draft.accent = swatch.to_string();
                     }
                 }
             });
         });
         widgets::setting_row(ui, &pal, "Custom accent", "", |ui| {
-            let mut color = theme::hex(&app.config.accent);
-            let resp = ui.color_edit_button_srgba(&mut color);
-            if resp.changed() {
-                app.config.accent = theme::color_to_hex(color);
-                app.apply_theme(ctx);
-            }
-            if resp.drag_stopped() || resp.lost_focus() {
-                commit_config(app, ctx, false);
+            let mut color = theme::hex(&draft.accent);
+            if ui.color_edit_button_srgba(&mut color).changed() {
+                draft.accent = theme::color_to_hex(color);
             }
         });
         widgets::setting_row(
@@ -520,11 +536,10 @@ fn appearance_tab(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
             "Card roundness",
             "Corner radius of cards and panels.",
             |ui| {
-                let resp = ui.add(
-                    egui::Slider::new(&mut app.config.card_radius, 0.0..=40.0)
+                ui.add(
+                    egui::Slider::new(&mut draft.card_radius, 0.0..=40.0)
                         .custom_formatter(|v, _| format!("{:.0} px", v)),
                 );
-                commit_on_release(&resp, app, ctx);
             },
         );
         widgets::setting_row(
@@ -533,12 +548,32 @@ fn appearance_tab(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
             "Reduce motion",
             "Disables blink, bob, breathing and confetti.",
             |ui| {
-                if widgets::toggle_switch(ui, &mut app.config.reduce_motion, &pal).clicked() {
-                    commit_config(app, ctx, false);
-                }
+                widgets::toggle_switch(ui, &mut draft.reduce_motion, &pal);
             },
         );
+        ui.horizontal(|ui| {
+            if ui.add_enabled(dirty, egui::Button::new("Apply")).clicked() {
+                apply = true;
+            }
+            if ui.add_enabled(dirty, egui::Button::new("Cancel")).clicked() {
+                revert = true;
+            }
+            if dirty {
+                ui.label(egui::RichText::new("Unsaved changes").color(pal.warn));
+            }
+        });
     });
+    if apply {
+        draft.apply_to(&mut app.config);
+        app.config.sanitize();
+        app.settings.appearance = None;
+        commit_config(app, ctx, false);
+        app.push_toast("Appearance applied");
+    } else if revert {
+        app.settings.appearance = None;
+    } else {
+        app.settings.appearance = Some(draft.clone());
+    }
     ui.add_space(12.0);
     let pal = app.palette;
     theme::section_card(&pal, ui, "Preview", |ui| {
@@ -559,9 +594,9 @@ fn appearance_tab(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
         ui.label(
             egui::RichText::new(format!(
                 "UI scale {:.0}% · text size {:.0}% · {}",
-                app.config.ui_scale * 100.0,
-                app.config.text_scale * 100.0,
-                app.config.density.label()
+                draft.ui_scale * 100.0,
+                draft.text_scale * 100.0,
+                draft.density.label()
             ))
             .size(theme::fs(12.0))
             .color(pal.text_dim),
@@ -910,4 +945,31 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
         });
     dialogs(app, &ctx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appearance_draft_round_trip() {
+        let mut config = Config {
+            ui_scale: 1.4,
+            accent: "#38BDF8".to_string(),
+            reduce_motion: true,
+            ..Config::default()
+        };
+        let mut draft = AppearanceDraft::from_config(&config);
+        assert_eq!(draft, AppearanceDraft::from_config(&config));
+        draft.ui_scale = 1.1;
+        draft.density = Density::Compact;
+        draft.card_radius = 12.0;
+        assert_ne!(draft, AppearanceDraft::from_config(&config));
+        draft.apply_to(&mut config);
+        assert_eq!(config.ui_scale, 1.1);
+        assert_eq!(config.density, Density::Compact);
+        assert_eq!(config.card_radius, 12.0);
+        assert_eq!(config.accent, "#38BDF8");
+        assert!(config.reduce_motion);
+    }
 }
