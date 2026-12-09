@@ -28,7 +28,7 @@ fn score_card(app: &mut App, ui: &mut Ui) {
             widgets::score_ring(ui, 150.0, score, &pal);
             ui.add_space(14.0);
             ui.vertical(|ui| {
-                ui.label(theme::heavy("Daily score").size(24.0));
+                ui.label(theme::heavy("Daily score").size(theme::fs(24.0)));
                 ui.add_space(6.0);
                 stat_pills(app, ui);
             });
@@ -43,14 +43,39 @@ fn entry_card(app: &mut App, ui: &mut Ui, row: &crate::model::EntryRow) {
         ui.add_space(offset);
     }
 
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 66.0), egui::Sense::hover());
+    let avail_w = ui.available_width();
+    let text_w = (avail_w - 70.0 - 16.0 - 248.0).max(60.0);
+    let mut title = egui::text::LayoutJob::simple(
+        row.title_name.clone(),
+        egui::FontId::new(theme::fs(17.0), theme::bold_family()),
+        pal.text,
+        text_w,
+    );
+    title.wrap.max_rows = 1;
+    title.wrap.break_anywhere = true;
+    let title = ui.painter().layout_job(title);
+    let mut sub_job = egui::text::LayoutJob::simple(
+        format!("{} · {}", row.date.format("%b %-d"), row.category_name),
+        egui::FontId::proportional(theme::fs(13.0)),
+        pal.text_dim,
+        text_w,
+    );
+    sub_job.wrap.max_rows = 1;
+    sub_job.wrap.break_anywhere = true;
+    let sub = ui.painter().layout_job(sub_job);
+    let block_h = title.size().y + 2.0 + sub.size().y;
+    // Card height follows the text (text scale) instead of a fixed 66 px.
+    let height = (block_h + 24.0).max(66.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, height), egui::Sense::hover());
     let hovered = widgets::card_hit(ui, rect, &pal, true, 24.0);
 
     let cat = theme::hex(&row.category_color);
-    let tile = Rect::from_min_size(rect.min + Vec2::new(14.0, 10.0), Vec2::splat(46.0));
+    let tile = Rect::from_min_size(
+        egui::pos2(rect.min.x + 14.0, rect.center().y - 23.0),
+        Vec2::splat(46.0),
+    );
     ui.painter()
-        .rect_filled(tile, CornerRadius::same(16), theme::tint(cat, 56));
+        .rect_filled(tile, theme::control_rounding(&pal), theme::tint(cat, 56));
     let icon_rect = Rect::from_center_size(tile.center(), Vec2::splat(26.0));
     if !widgets::paint_category_icon(
         ui.painter(),
@@ -63,7 +88,7 @@ fn entry_card(app: &mut App, ui: &mut Ui, row: &crate::model::EntryRow) {
             tile.center(),
             egui::Align2::CENTER_CENTER,
             &row.category_icon,
-            egui::FontId::proportional(20.0),
+            egui::FontId::proportional(theme::fs(20.0)),
             cat,
         );
     }
@@ -72,26 +97,6 @@ fn entry_card(app: &mut App, ui: &mut Ui, row: &crate::model::EntryRow) {
         rect.min + Vec2::new(70.0, 0.0),
         rect.max - Vec2::new(16.0, 0.0),
     );
-    let text_w = (content.width() - 248.0).max(60.0);
-    let mut title = egui::text::LayoutJob::simple(
-        row.title_name.clone(),
-        egui::FontId::new(17.0, theme::bold_family()),
-        pal.text,
-        text_w,
-    );
-    title.wrap.max_rows = 1;
-    title.wrap.break_anywhere = true;
-    let title = ui.painter().layout_job(title);
-    let mut sub_job = egui::text::LayoutJob::simple(
-        format!("{} · {}", row.date.format("%b %-d"), row.category_name),
-        egui::FontId::proportional(13.0),
-        pal.text_dim,
-        text_w,
-    );
-    sub_job.wrap.max_rows = 1;
-    sub_job.wrap.break_anywhere = true;
-    let sub = ui.painter().layout_job(sub_job);
-    let block_h = title.size().y + 2.0 + sub.size().y;
     let top = rect.center().y - block_h * 0.5;
     let sub_y = top + title.size().y + 2.0;
     ui.painter()
@@ -139,7 +144,7 @@ fn quick_add(app: &mut App, ui: &mut Ui) {
     theme::card_frame(&pal, ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().interact_size.y = 34.0;
-        ui.label(theme::bold("Quick add").size(17.0));
+        ui.label(theme::bold("Quick add").size(theme::fs(17.0)));
         ui.horizontal_wrapped(|ui| {
             for (i, cat) in app.categories.clone().iter().enumerate() {
                 let color = theme::hex(&cat.color);
@@ -299,7 +304,9 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
     let size = app.config.mascot_size as f32 * if compact { 0.8 } else { 1.0 };
     let area = ui.available_rect_before_wrap();
     if app.confetti_pending {
-        app.confetti.burst(area.center().to_vec2());
+        if !app.config.reduce_motion {
+            app.confetti.burst(area.center().to_vec2());
+        }
         app.confetti_pending = false;
     }
     let dev = app.config.mascot_dev;
@@ -311,7 +318,7 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
     egui::Frame::NONE
         .fill(pal.surface_alt)
         .stroke(Stroke::new(1.0_f32, pal.input_border))
-        .corner_radius(CornerRadius::same(36))
+        .corner_radius(CornerRadius::same((pal.card_radius + 8.0) as u8))
         .inner_margin(egui::Margin::same(20))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -404,7 +411,7 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
                     rect.center_bottom() - Vec2::new(0.0, 6.0),
                     egui::Align2::CENTER_BOTTOM,
                     mood.key(),
-                    egui::FontId::new(12.0, egui::FontFamily::Proportional),
+                    egui::FontId::new(theme::fs(12.0), egui::FontFamily::Proportional),
                     pal.text_dim,
                 );
             }

@@ -214,7 +214,7 @@ fn title_row(app: &mut App, ui: &mut Ui, title: &TitleWithStats, show_category: 
             color.b(),
             40,
         ))
-        .corner_radius(theme::control_rounding());
+        .corner_radius(theme::control_rounding(&pal));
         if ui
             .add(pill)
             .on_hover_text("Click to cycle status")

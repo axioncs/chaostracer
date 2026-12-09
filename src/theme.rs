@@ -18,6 +18,8 @@ pub struct Palette {
     pub bubble: Color32,
     pub input: Color32,
     pub input_border: Color32,
+    pub card_radius: f32,
+    pub control_radius: f32,
 }
 
 impl Default for Palette {
@@ -39,6 +41,8 @@ impl Default for Palette {
             bubble: hex("#3B2C5C"),
             input: hex("#1A1325"),
             input_border: hex("#3A2D52"),
+            card_radius: RADIUS_CARD,
+            control_radius: RADIUS_CONTROL,
         }
     }
 }
@@ -46,6 +50,12 @@ impl Default for Palette {
 impl Palette {
     pub fn with_accent(mut self, accent: Color32) -> Self {
         self.accent = accent;
+        self
+    }
+
+    pub fn with_card_radius(mut self, card_radius: f32) -> Self {
+        self.card_radius = card_radius;
+        self.control_radius = card_radius * (RADIUS_CONTROL / RADIUS_CARD);
         self
     }
 
@@ -102,12 +112,35 @@ pub fn color_to_hex(c: Color32) -> String {
 pub const RADIUS_CARD: f32 = 28.0;
 pub const RADIUS_CONTROL: f32 = 16.0;
 
-pub fn card_rounding() -> CornerRadius {
-    CornerRadius::same(RADIUS_CARD as u8)
+pub fn card_rounding(pal: &Palette) -> CornerRadius {
+    CornerRadius::same(pal.card_radius as u8)
 }
 
-pub fn control_rounding() -> CornerRadius {
-    CornerRadius::same(RADIUS_CONTROL as u8)
+pub fn control_rounding(pal: &Palette) -> CornerRadius {
+    CornerRadius::same(pal.control_radius as u8)
+}
+
+static TEXT_SCALE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
+
+pub fn set_text_scale(scale: f32) {
+    TEXT_SCALE.store(
+        scale.clamp(0.85, 1.3).to_bits(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+pub fn text_scale() -> f32 {
+    f32::from_bits(TEXT_SCALE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn scaled(base: f32, scale: f32) -> f32 {
+    base * scale
+}
+
+/// Hard-coded font size scaled by the configured text size (`apply_theme` sets it).
+pub fn fs(base: f32) -> f32 {
+    scaled(base, text_scale())
 }
 
 pub fn pill_rounding() -> CornerRadius {
@@ -118,7 +151,7 @@ pub fn card_frame(pal: &Palette, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::
     egui::Frame::group(ui.style())
         .fill(pal.surface)
         .stroke(Stroke::new(1.0_f32, pal.border))
-        .corner_radius(card_rounding())
+        .corner_radius(card_rounding(pal))
         .inner_margin(egui::Margin::same(18))
         .show(ui, add);
 }
@@ -137,7 +170,7 @@ pub fn shadow(ui: &mut egui::Ui, rect: egui::Rect, radius: f32, strength: f32) {
     }
 }
 
-pub fn style(pal: &Palette, scale: f32) -> egui::Style {
+pub fn style(pal: &Palette, text_scale: f32, spacing_scale: f32) -> egui::Style {
     let mut st = egui::Style::default();
 
     st.visuals.dark_mode = true;
@@ -155,14 +188,14 @@ pub fn style(pal: &Palette, scale: f32) -> egui::Style {
     st.visuals.widgets.active.weak_bg_fill = pal.surface_hover;
     st.visuals.widgets.open.bg_fill = pal.surface_hover;
 
-    let ctrl = control_rounding();
+    let ctrl = control_rounding(pal);
     st.visuals.widgets.noninteractive.corner_radius = ctrl;
     st.visuals.widgets.inactive.corner_radius = ctrl;
     st.visuals.widgets.hovered.corner_radius = ctrl;
     st.visuals.widgets.active.corner_radius = ctrl;
     st.visuals.widgets.open.corner_radius = ctrl;
-    st.visuals.window_corner_radius = CornerRadius::same(24);
-    st.visuals.menu_corner_radius = CornerRadius::same(16);
+    st.visuals.window_corner_radius = CornerRadius::same((pal.card_radius * 0.85) as u8);
+    st.visuals.menu_corner_radius = CornerRadius::same(pal.control_radius as u8);
 
     st.visuals.selection.bg_fill =
         Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 60);
@@ -177,31 +210,31 @@ pub fn style(pal: &Palette, scale: f32) -> egui::Style {
     st.visuals.panel_fill = pal.bg;
     st.visuals.window_stroke = Stroke::new(1.0_f32, pal.border);
 
-    st.spacing.item_spacing = egui::vec2(8.0, 8.0) * scale;
-    st.spacing.button_padding = egui::vec2(14.0, 7.0) * scale;
-    st.spacing.interact_size = egui::vec2(28.0, 28.0) * scale;
+    st.spacing.item_spacing = egui::vec2(8.0, 8.0) * spacing_scale;
+    st.spacing.button_padding = egui::vec2(14.0, 7.0) * spacing_scale;
+    st.spacing.interact_size = egui::vec2(28.0, 28.0) * spacing_scale;
     st.spacing.window_margin = egui::Margin::same(16);
 
     st.text_styles = [
         (
             TextStyle::Heading,
-            egui::FontId::new(24.0 * scale, bold_family()),
+            egui::FontId::new(24.0 * text_scale, bold_family()),
         ),
         (
             TextStyle::Body,
-            egui::FontId::new(14.0 * scale, egui::FontFamily::Proportional),
+            egui::FontId::new(14.0 * text_scale, egui::FontFamily::Proportional),
         ),
         (
             TextStyle::Button,
-            egui::FontId::new(14.0 * scale, bold_family()),
+            egui::FontId::new(14.0 * text_scale, bold_family()),
         ),
         (
             TextStyle::Small,
-            egui::FontId::new(12.0 * scale, egui::FontFamily::Proportional),
+            egui::FontId::new(12.0 * text_scale, egui::FontFamily::Proportional),
         ),
         (
             TextStyle::Monospace,
-            egui::FontId::new(13.0 * scale, egui::FontFamily::Monospace),
+            egui::FontId::new(13.0 * text_scale, egui::FontFamily::Monospace),
         ),
     ]
     .into_iter()
@@ -442,6 +475,27 @@ mod tests {
         let p = Palette::default().with_accent(Color32::RED);
         assert_eq!(p.accent, Color32::RED);
         assert_eq!(p.bg, hex("#15101D"));
+    }
+
+    #[test]
+    fn radii_default_and_scale_together() {
+        let p = Palette::default();
+        assert_eq!(p.card_radius, 28.0);
+        assert_eq!(p.control_radius, 16.0);
+        assert_eq!(card_rounding(&p), CornerRadius::same(28));
+        assert_eq!(control_rounding(&p), CornerRadius::same(16));
+        let p = Palette::default().with_card_radius(14.0);
+        assert_eq!(p.card_radius, 14.0);
+        assert_eq!(p.control_radius, 8.0);
+        assert_eq!(card_rounding(&p), CornerRadius::same(14));
+        assert_eq!(control_rounding(&p), CornerRadius::same(8));
+    }
+
+    #[test]
+    fn scaled_multiplies_base_size() {
+        assert_eq!(scaled(17.0, 1.0), 17.0);
+        assert!((scaled(17.0, 1.3) - 22.1).abs() < 1e-4);
+        assert!((scaled(13.0, 0.85) - 11.05).abs() < 1e-4);
     }
 
     #[test]

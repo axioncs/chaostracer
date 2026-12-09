@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use egui::Ui;
 
 use crate::app::App;
+use crate::config::Density;
 use crate::model::Category;
 use crate::theme;
 
@@ -174,7 +175,7 @@ fn categories_section(app: &mut App, ui: &mut Ui) {
         egui::Frame::group(ui.style())
             .fill(pal.surface)
             .stroke(egui::Stroke::new(1.0_f32, pal.border))
-            .corner_radius(theme::card_rounding())
+            .corner_radius(theme::card_rounding(&pal))
             .inner_margin(egui::Margin::same(8))
             .show(ui, |ui| {
                 ui.vertical(|ui| {
@@ -333,10 +334,61 @@ fn numbers_section(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
     );
 }
 
-fn theme_section(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
+fn commit_on_release(resp: &egui::Response, app: &mut App, ctx: &egui::Context) {
+    if resp.changed() {
+        app.apply_theme(ctx);
+    }
+    if resp.drag_stopped() || resp.lost_focus() {
+        commit_config(app, ctx, false);
+    }
+}
+
+fn percent(v: f64, _range: std::ops::RangeInclusive<usize>) -> String {
+    format!("{:.0}%", v * 100.0)
+}
+
+fn appearance_section(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
+    let pal = app.palette;
     ui.add_space(10.0);
     ui.separator();
-    ui.heading("Theme");
+    ui.heading("Appearance");
+    ui.horizontal(|ui| {
+        ui.label("UI scale");
+        let resp = ui.add(
+            egui::Slider::new(&mut app.config.ui_scale, 0.8..=2.0)
+                .step_by(0.1)
+                .custom_formatter(percent),
+        );
+        commit_on_release(&resp, app, ctx);
+        if ui.button("Reset").clicked() {
+            app.config.ui_scale = 1.0;
+            commit_config(app, ctx, false);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Text size");
+        let resp = ui.add(
+            egui::Slider::new(&mut app.config.text_scale, 0.85..=1.3)
+                .step_by(0.05)
+                .custom_formatter(percent),
+        );
+        commit_on_release(&resp, app, ctx);
+        if ui.button("Reset").clicked() {
+            app.config.text_scale = 1.0;
+            commit_config(app, ctx, false);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Density");
+        for density in [Density::Compact, Density::Comfortable, Density::Spacious] {
+            if ui
+                .radio_value(&mut app.config.density, density, density.label())
+                .changed()
+            {
+                commit_config(app, ctx, false);
+            }
+        }
+    });
     ui.horizontal_wrapped(|ui| {
         for swatch in [
             "#A78BFA", "#F472B6", "#4ADE80", "#FBBF24", "#F87171", "#38BDF8",
@@ -353,7 +405,7 @@ fn theme_section(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
                         app.palette.border
                     },
                 ))
-                .corner_radius(theme::control_rounding());
+                .corner_radius(theme::control_rounding(&pal));
             if ui.add(btn).on_hover_text(swatch).clicked() {
                 app.config.accent = swatch.to_string();
                 commit_config(app, ctx, false);
@@ -363,24 +415,65 @@ fn theme_section(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
     ui.horizontal(|ui| {
         ui.label("Custom accent");
         let mut color = theme::hex(&app.config.accent);
-        if ui.color_edit_button_srgba(&mut color).changed() {
+        let resp = ui.color_edit_button_srgba(&mut color);
+        if resp.changed() {
             app.config.accent = theme::color_to_hex(color);
+            app.apply_theme(ctx);
+        }
+        if resp.drag_stopped() || resp.lost_focus() {
             commit_config(app, ctx, false);
         }
     });
     ui.horizontal(|ui| {
-        ui.label("UI scale");
-        if ui
-            .add(
-                egui::DragValue::new(&mut app.config.ui_scale)
-                    .speed(0.05)
-                    .range(0.5..=3.0)
-                    .fixed_decimals(2),
-            )
-            .changed()
-        {
-            commit_config(app, ctx, false);
-        }
+        ui.label("Card roundness");
+        let resp = ui.add(
+            egui::Slider::new(&mut app.config.card_radius, 0.0..=40.0)
+                .custom_formatter(|v, _| format!("{:.0} px", v)),
+        );
+        commit_on_release(&resp, app, ctx);
+    });
+    if ui
+        .checkbox(
+            &mut app.config.reduce_motion,
+            "Reduce motion (no blink, bob, breathing or confetti)",
+        )
+        .changed()
+    {
+        commit_config(app, ctx, false);
+    }
+    ui.add_space(8.0);
+    let pal = app.palette;
+    theme::card_frame(&pal, ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            theme::heavy("Preview")
+                .size(theme::fs(17.0))
+                .color(pal.text),
+        );
+        ui.label(
+            egui::RichText::new("Body text at the current text size.")
+                .size(theme::fs(14.0))
+                .color(pal.text),
+        );
+        ui.label(
+            egui::RichText::new("Small dim text for secondary details.")
+                .size(theme::fs(12.0))
+                .color(pal.text_dim),
+        );
+        ui.horizontal(|ui| {
+            crate::ui::widgets::pill(ui, "+12 pts", pal.success);
+            ui.label(theme::bold("2.00 h").color(pal.text_dim));
+        });
+        ui.label(
+            egui::RichText::new(format!(
+                "UI scale {:.0}% · text size {:.0}% · {}",
+                app.config.ui_scale * 100.0,
+                app.config.text_scale * 100.0,
+                app.config.density.label()
+            ))
+            .size(theme::fs(12.0))
+            .color(pal.text_dim),
+        );
     });
 }
 
@@ -634,7 +727,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         categories_section(app, ui);
         numbers_section(app, ui, &ctx);
-        theme_section(app, ui, &ctx);
+        appearance_section(app, ui, &ctx);
         mascot_section(app, ui, &ctx);
         data_section(app, ui);
     });

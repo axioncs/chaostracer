@@ -3,6 +3,33 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    Compact,
+    #[default]
+    Comfortable,
+    Spacious,
+}
+
+impl Density {
+    pub fn factor(self) -> f32 {
+        match self {
+            Density::Compact => 0.8,
+            Density::Comfortable => 1.0,
+            Density::Spacious => 1.25,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Density::Compact => "Compact",
+            Density::Comfortable => "Comfortable",
+            Density::Spacious => "Spacious",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -12,6 +39,10 @@ pub struct Config {
     pub ema_alpha: f64,
     pub accent: String,
     pub ui_scale: f64,
+    pub text_scale: f64,
+    pub density: Density,
+    pub card_radius: f64,
+    pub reduce_motion: bool,
     pub mascot_enabled: bool,
     pub mascot_size: f64,
     pub bubble_interval_secs: u64,
@@ -27,6 +58,10 @@ impl Default for Config {
             ema_alpha: 0.2,
             accent: "#A78BFA".to_string(),
             ui_scale: 1.0,
+            text_scale: 1.0,
+            density: Density::Comfortable,
+            card_radius: 28.0,
+            reduce_motion: false,
             mascot_enabled: true,
             mascot_size: 1.0,
             bubble_interval_secs: 90,
@@ -51,7 +86,15 @@ impl Config {
         if !self.ui_scale.is_finite() || self.ui_scale <= 0.0 {
             self.ui_scale = 1.0;
         }
-        self.ui_scale = self.ui_scale.clamp(0.5, 3.0);
+        self.ui_scale = self.ui_scale.clamp(0.8, 2.0);
+        if !self.text_scale.is_finite() || self.text_scale <= 0.0 {
+            self.text_scale = 1.0;
+        }
+        self.text_scale = self.text_scale.clamp(0.85, 1.3);
+        if !self.card_radius.is_finite() {
+            self.card_radius = Config::default().card_radius;
+        }
+        self.card_radius = self.card_radius.clamp(0.0, 40.0);
         if !self.mascot_size.is_finite() || self.mascot_size <= 0.0 {
             self.mascot_size = 1.0;
         }
@@ -140,6 +183,11 @@ mod tests {
         assert!(!c.skip_empty_days);
         assert_eq!(c.ema_alpha, 0.2);
         assert_eq!(c.accent, "#A78BFA");
+        assert_eq!(c.ui_scale, 1.0);
+        assert_eq!(c.text_scale, 1.0);
+        assert_eq!(c.density, Density::Comfortable);
+        assert_eq!(c.card_radius, 28.0);
+        assert!(!c.reduce_motion);
         assert_eq!(c.bubble_interval_secs, 90);
         assert!(!c.mascot_dev);
     }
@@ -209,7 +257,9 @@ mod tests {
             daily_target_hours: 0.0,
             streak_threshold: 500.0,
             ema_alpha: 9.0,
-            ui_scale: 0.0,
+            ui_scale: 9.0,
+            text_scale: 5.0,
+            card_radius: f64::NAN,
             mascot_size: -1.0,
             bubble_interval_secs: 0,
             ..Config::default()
@@ -218,8 +268,18 @@ mod tests {
         assert!(c.daily_target_hours > 0.0);
         assert_eq!(c.streak_threshold, 100.0);
         assert_eq!(c.ema_alpha, 1.0);
-        assert_eq!(c.ui_scale, 1.0);
+        assert_eq!(c.ui_scale, 2.0);
+        assert_eq!(c.text_scale, 1.3);
+        assert_eq!(c.card_radius, 28.0);
         assert_eq!(c.mascot_size, 1.0);
         assert!(c.bubble_interval_secs >= 10);
+    }
+
+    #[test]
+    fn density_factors_scale_spacing_only() {
+        assert_eq!(Density::Compact.factor(), 0.8);
+        assert_eq!(Density::Comfortable.factor(), 1.0);
+        assert_eq!(Density::Spacious.factor(), 1.25);
+        assert_eq!(Density::default(), Density::Comfortable);
     }
 }

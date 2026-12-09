@@ -666,8 +666,29 @@ impl App {
     }
 
     pub fn apply_theme(&mut self, ctx: &egui::Context) {
-        self.palette = Palette::default().with_accent(theme::hex(&self.config.accent));
-        ctx.set_style(theme::style(&self.palette, self.config.ui_scale as f32));
+        self.palette = Palette::default()
+            .with_accent(theme::hex(&self.config.accent))
+            .with_card_radius(self.config.card_radius as f32);
+        theme::set_text_scale(self.config.text_scale as f32);
+        ctx.set_zoom_factor(self.config.ui_scale as f32);
+        ctx.set_style(theme::style(
+            &self.palette,
+            self.config.text_scale as f32,
+            self.config.density.factor(),
+        ));
+    }
+
+    // Adopt egui's keyboard zoom (Ctrl +/-, applied end of pass) into config.
+    fn sync_zoom_factor(&mut self, ctx: &egui::Context) {
+        let zoom = ctx.zoom_factor();
+        let clamped = zoom.clamp(0.8, 2.0);
+        if (f64::from(zoom) - self.config.ui_scale).abs() > 1e-4 {
+            self.config.ui_scale = f64::from(clamped);
+            if zoom != clamped {
+                ctx.set_zoom_factor(clamped);
+            }
+            self.save_config();
+        }
     }
 
     pub fn save_config(&mut self) {
@@ -715,7 +736,11 @@ impl App {
         // odd double blink). Hold them back while the bubble is typing or a mood
         // crossfade is running so they never stack with other frame changes.
         let typing = self.bubble.as_ref().is_some_and(|b| !b.skipped);
-        let can_blink = self.config.mascot_enabled && !typing && self.anim.crossfade() >= 1.0;
+        self.anim.reduce_motion = self.config.reduce_motion;
+        let can_blink = self.config.mascot_enabled
+            && !self.config.reduce_motion
+            && !typing
+            && self.anim.crossfade() >= 1.0;
         let mut rnd = || rand::rng().random::<f32>();
         self.anim.update_blink(can_blink, &mut rnd);
         if self.config.mascot_enabled
@@ -730,7 +755,8 @@ impl App {
             self.last_bubble = Instant::now();
         }
         let focused = ctx.input(|i| i.focused);
-        let cadence = if self.wants_idle_animation(focused) {
+        let still = self.config.reduce_motion && self.bubble.is_none();
+        let cadence = if self.wants_idle_animation(focused) && !still {
             // Full frame rate only while a one-shot animation (blink, squash,
             // fade, shake) is running; the idle bob is fine at ~30 fps.
             if self.anim.is_animating() {
@@ -760,7 +786,11 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui::widgets::logo(ui, 34.0, &pal);
-                    ui.label(theme::heavy("ChaosTracer").size(22.0).color(pal.text));
+                    ui.label(
+                        theme::heavy("ChaosTracer")
+                            .size(theme::fs(22.0))
+                            .color(pal.text),
+                    );
                     ui.add_space(18.0);
                     for s in Screen::ALL {
                         let active = self.screen == s;
@@ -873,6 +903,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.sync_zoom_factor(ctx);
         ui::widgets::background_gradient(ctx, &self.palette);
         self.handle_shortcuts(ctx);
         self.tick_animation(ctx);
@@ -1209,12 +1240,38 @@ mod tests {
         let mut app = test_app("theme");
         app.config.accent = "#FF0000".into();
         app.config.ui_scale = 1.5;
+        app.config.text_scale = 1.2;
+        app.config.density = crate::config::Density::Spacious;
+        app.config.card_radius = 14.0;
         let ctx = egui::Context::default();
         app.apply_theme(&ctx);
         assert_eq!(app.palette.accent, egui::Color32::RED);
         assert_eq!(app.palette.bg, crate::theme::hex("#15101D"));
+        assert_eq!(app.palette.card_radius, 14.0);
+        assert_eq!(app.palette.control_radius, 8.0);
         assert_eq!(ctx.style().visuals.hyperlink_color, egui::Color32::RED);
-        assert!((ctx.style().spacing.item_spacing.x - 12.0).abs() < 1e-6);
+        // Spacing follows density only; ui_scale no longer scales the style.
+        assert!((ctx.style().spacing.item_spacing.x - 10.0).abs() < 1e-6);
+        let st = ctx.style();
+        let body = &st.text_styles[&egui::TextStyle::Body];
+        assert!((body.size - 16.8).abs() < 1e-4, "body size {body:?}");
+        // set_zoom_factor lands at the start of the next pass.
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        assert!((ctx.zoom_factor() - 1.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sync_zoom_factor_adopts_keyboard_zoom() {
+        let mut app = test_app("zoom-sync");
+        let ctx = egui::Context::default();
+        ctx.set_zoom_factor(1.3);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        assert!((ctx.zoom_factor() - 1.3).abs() < 1e-6);
+        assert_eq!(app.config.ui_scale, 1.0);
+        app.sync_zoom_factor(&ctx);
+        assert!((app.config.ui_scale - 1.3).abs() < 1e-6);
+        let saved = crate::config::Config::load(&app.config_path).unwrap();
+        assert!((saved.ui_scale - 1.3).abs() < 1e-6);
     }
 
     #[test]

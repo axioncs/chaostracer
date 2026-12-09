@@ -51,7 +51,7 @@ fn fmt_hours(x: f64) -> String {
 pub fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let galley = ui.painter().layout_no_wrap(
         text.to_string(),
-        FontId::new(13.0, crate::theme::bold_family()),
+        FontId::new(crate::theme::fs(13.0), crate::theme::bold_family()),
         color,
     );
     let size = galley.size() + Vec2::new(22.0, 10.0);
@@ -201,7 +201,7 @@ fn pill_button_core(
 ) -> Response {
     let galley = ui.painter().layout_no_wrap(
         text.to_string(),
-        FontId::new(14.0, crate::theme::bold_family()),
+        FontId::new(crate::theme::fs(14.0), crate::theme::bold_family()),
         fg,
     );
     let icon_w = if icon.is_some() { 24.0 } else { 0.0 };
@@ -317,7 +317,7 @@ pub fn score_ring(ui: &mut Ui, size: f32, score: f64, palette: &Palette) {
         center + Vec2::new(0.0, size * 0.17),
         Align2::CENTER_CENTER,
         "of 100",
-        FontId::new(12.0, egui::FontFamily::Proportional),
+        FontId::new(crate::theme::fs(12.0), egui::FontFamily::Proportional),
         palette.text_dim,
     );
 }
@@ -585,8 +585,12 @@ pub fn speech_bubble(ui: &mut Ui, bubble: &mut BubbleState, palette: &Palette) -
         .show(ui, |ui| {
             ui.set_max_width(320.0);
             ui.add(
-                egui::Label::new(egui::RichText::new(shown).size(15.0).color(palette.text))
-                    .wrap_mode(egui::TextWrapMode::Wrap),
+                egui::Label::new(
+                    egui::RichText::new(shown)
+                        .size(crate::theme::fs(15.0))
+                        .color(palette.text),
+                )
+                .wrap_mode(egui::TextWrapMode::Wrap),
             );
         })
         .response;
@@ -714,7 +718,7 @@ pub fn bar_chart(
         }
     }
     if let Some(text) = hover {
-        let font = egui::FontId::new(12.0, egui::FontFamily::Proportional);
+        let font = egui::FontId::new(crate::theme::fs(12.0), egui::FontFamily::Proportional);
         let width = painter
             .text(
                 egui::Pos2::ZERO,
@@ -755,7 +759,7 @@ pub fn bar_chart(
         rect.left_top() + Vec2::new(4.0, 2.0),
         egui::Align2::LEFT_TOP,
         format!("target {threshold:.0}"),
-        egui::FontId::new(11.0, egui::FontFamily::Proportional),
+        egui::FontId::new(crate::theme::fs(11.0), egui::FontFamily::Proportional),
         palette.text_dim,
     );
 }
@@ -832,7 +836,7 @@ pub fn heatmap(
         rect.left_bottom() - Vec2::new(0.0, -4.0),
         egui::Align2::LEFT_TOP,
         format!("{} weeks", weeks),
-        egui::FontId::new(11.0, egui::FontFamily::Proportional),
+        egui::FontId::new(crate::theme::fs(11.0), egui::FontFamily::Proportional),
         palette.text_dim,
     );
     if let Some((date, score, count, r)) = hover_text {
@@ -854,7 +858,7 @@ pub fn heatmap(
             tip.left_top() + Vec2::new(8.0, 4.0),
             egui::Align2::LEFT_TOP,
             &text,
-            egui::FontId::new(12.0, egui::FontFamily::Proportional),
+            egui::FontId::new(crate::theme::fs(12.0), egui::FontFamily::Proportional),
             palette.text,
         );
     }
@@ -873,7 +877,7 @@ pub fn donut(ui: &mut Ui, hours: &[crate::model::CategoryHours], palette: &Palet
             center,
             egui::Align2::CENTER_CENTER,
             "no hours",
-            egui::FontId::new(12.0, egui::FontFamily::Proportional),
+            egui::FontId::new(crate::theme::fs(12.0), egui::FontFamily::Proportional),
             palette.text_dim,
         );
         return;
@@ -898,7 +902,7 @@ pub fn sparkline(ui: &mut Ui, values: &[(NaiveDate, f64)], palette: &Palette, he
             rect.center(),
             Align2::CENTER_CENTER,
             "no entries",
-            FontId::new(11.0, egui::FontFamily::Proportional),
+            FontId::new(crate::theme::fs(11.0), egui::FontFamily::Proportional),
             palette.text_dim,
         );
         return;

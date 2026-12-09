@@ -12,10 +12,10 @@ fn stat_card(ui: &mut Ui, label: &str, value: String, palette: &crate::theme::Pa
         ui.vertical(|ui| {
             ui.label(
                 egui::RichText::new(label)
-                    .size(11.0)
+                    .size(theme::fs(11.0))
                     .color(palette.text_dim),
             );
-            ui.label(egui::RichText::new(value).size(19.0).strong());
+            ui.label(egui::RichText::new(value).size(theme::fs(19.0)).strong());
         });
     });
 }

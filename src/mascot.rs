@@ -272,6 +272,7 @@ pub struct MascotAnim {
     next_blink: f32,
     second_blink: bool,
     pub mood: Option<Mood>,
+    pub reduce_motion: bool,
 }
 
 impl Default for MascotAnim {
@@ -286,6 +287,7 @@ impl Default for MascotAnim {
             next_blink: FIRST_BLINK_AT,
             second_blink: false,
             mood: None,
+            reduce_motion: false,
         }
     }
 }
@@ -296,7 +298,7 @@ impl MascotAnim {
             return false;
         }
         self.mood = Some(mood);
-        self.fade = 0.0;
+        self.fade = if self.reduce_motion { 1.0 } else { 0.0 };
         true
     }
 
@@ -306,6 +308,10 @@ impl MascotAnim {
     }
 
     pub fn start_blink(&mut self, slow: bool) {
+        if self.reduce_motion {
+            self.blink = 1.0;
+            return;
+        }
         self.blink = 0.0;
         self.blink_len = if slow { BLINK_LEN_SLOW } else { BLINK_LEN };
     }
@@ -348,18 +354,28 @@ impl MascotAnim {
 
     /// True while any one-shot animation is still running.
     pub fn is_animating(&self) -> bool {
-        self.squash < 1.0 || self.shake < 1.0 || self.fade < 1.0 || self.blink < 1.0
+        !self.reduce_motion
+            && (self.squash < 1.0 || self.shake < 1.0 || self.fade < 1.0 || self.blink < 1.0)
     }
 
     pub fn bob(&self) -> f32 {
+        if self.reduce_motion {
+            return 0.0;
+        }
         (self.time * std::f32::consts::TAU / 3.0).sin() * 4.0
     }
 
     pub fn breathing(&self) -> f32 {
+        if self.reduce_motion {
+            return 1.0;
+        }
         1.0 + (self.time * std::f32::consts::TAU / 4.0).sin() * 0.015
     }
 
     pub fn scale(&self) -> (f32, f32) {
+        if self.reduce_motion {
+            return (1.0, 1.0);
+        }
         if self.squash >= 1.0 {
             let b = self.breathing();
             return (b, b);
@@ -374,7 +390,7 @@ impl MascotAnim {
     }
 
     pub fn shake_offset(&self) -> f32 {
-        if self.shake >= 1.0 {
+        if self.reduce_motion || self.shake >= 1.0 {
             0.0
         } else {
             (self.time * 70.0).sin() * 5.0 * (1.0 - self.shake)
@@ -589,6 +605,25 @@ lines = ["low"]
         }
         let b = a.breathing();
         assert!((b - 1.0).abs() <= 0.015 + 1e-6);
+    }
+
+    #[test]
+    fn reduce_motion_freezes_idle_motion_and_blink() {
+        let mut a = MascotAnim {
+            reduce_motion: true,
+            ..Default::default()
+        };
+        a.on_log(Mood::Angry);
+        a.tick(1.0);
+        assert_eq!(a.bob(), 0.0);
+        assert_eq!(a.breathing(), 1.0);
+        assert_eq!(a.scale(), (1.0, 1.0));
+        assert_eq!(a.shake_offset(), 0.0);
+        a.start_blink(false);
+        assert_eq!(a.blink_amount(), 0.0);
+        assert!(a.set_mood(Mood::Happy));
+        assert_eq!(a.crossfade(), 1.0);
+        assert!(!a.is_animating());
     }
 
     #[test]
