@@ -4,6 +4,8 @@ use std::collections::{HashMap, VecDeque};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mood {
     Sleepy,
+    Idle,
+    Scorn,
     Angry,
     Nudging,
     Happy,
@@ -14,12 +16,29 @@ impl Mood {
     pub fn key(self) -> &'static str {
         match self {
             Mood::Sleepy => "sleepy",
+            Mood::Idle => "idle",
+            Mood::Scorn => "scorn",
             Mood::Angry => "angry",
             Mood::Nudging => "nudging",
             Mood::Happy => "happy",
             Mood::Ecstatic => "ecstatic",
         }
     }
+}
+
+pub const MASCOT_DEFAULT: &str = "nova";
+
+pub const MASCOTS: [(&str, &str); 6] = [
+    ("nova", "Nova"),
+    ("camille", "Camille"),
+    ("akane", "Akane"),
+    ("aoi", "Aoi"),
+    ("mochi", "Mochi"),
+    ("violet", "Violet"),
+];
+
+pub fn is_valid_mascot(id: &str) -> bool {
+    MASCOTS.iter().any(|(key, _)| *key == id)
 }
 
 /// `Blink` is only a sprite-file selector (`*_blink.png`). It is drawn as an
@@ -39,13 +58,17 @@ pub fn select_frame(has_talk: bool, typing: bool, time: f32) -> Frame {
     Frame::Normal
 }
 
-pub fn mood_for(score: f64, hour: u32, new_record: bool) -> Mood {
+pub fn mood_for(score: f64, hour: u32, has_entries: bool, new_record: bool) -> Mood {
     if new_record || score >= 90.0 {
         Mood::Ecstatic
     } else if hour < 5 {
         Mood::Sleepy
     } else if hour >= 18 && score < 30.0 {
         Mood::Angry
+    } else if !has_entries {
+        Mood::Idle
+    } else if score < 20.0 {
+        Mood::Scorn
     } else if score < 60.0 {
         Mood::Nudging
     } else {
@@ -456,20 +479,25 @@ lines = ["low"]
 
     #[test]
     fn mood_table() {
-        assert_eq!(mood_for(95.0, 12, false), Mood::Ecstatic);
-        assert_eq!(mood_for(90.0, 12, false), Mood::Ecstatic);
-        assert_eq!(mood_for(10.0, 12, true), Mood::Ecstatic);
-        assert_eq!(mood_for(89.9, 12, false), Mood::Happy);
-        assert_eq!(mood_for(60.0, 12, false), Mood::Happy);
-        assert_eq!(mood_for(59.9, 12, false), Mood::Nudging);
-        assert_eq!(mood_for(30.0, 20, false), Mood::Nudging);
-        assert_eq!(mood_for(29.9, 20, false), Mood::Angry);
-        assert_eq!(mood_for(29.9, 18, false), Mood::Angry);
-        assert_eq!(mood_for(29.9, 17, false), Mood::Nudging);
-        assert_eq!(mood_for(0.0, 4, false), Mood::Sleepy);
-        assert_eq!(mood_for(0.0, 5, false), Mood::Nudging);
-        assert_eq!(mood_for(95.0, 3, false), Mood::Ecstatic);
-        assert_eq!(mood_for(70.0, 0, false), Mood::Sleepy);
+        assert_eq!(mood_for(95.0, 12, true, false), Mood::Ecstatic);
+        assert_eq!(mood_for(90.0, 12, true, false), Mood::Ecstatic);
+        assert_eq!(mood_for(10.0, 12, true, true), Mood::Ecstatic);
+        assert_eq!(mood_for(89.9, 12, true, false), Mood::Happy);
+        assert_eq!(mood_for(60.0, 12, true, false), Mood::Happy);
+        assert_eq!(mood_for(59.9, 12, true, false), Mood::Nudging);
+        assert_eq!(mood_for(30.0, 20, true, false), Mood::Nudging);
+        assert_eq!(mood_for(29.9, 20, true, false), Mood::Angry);
+        assert_eq!(mood_for(29.9, 18, true, false), Mood::Angry);
+        assert_eq!(mood_for(29.9, 17, true, false), Mood::Nudging);
+        assert_eq!(mood_for(19.9, 17, true, false), Mood::Scorn);
+        assert_eq!(mood_for(5.0, 12, true, false), Mood::Scorn);
+        assert_eq!(mood_for(0.0, 12, false, false), Mood::Idle);
+        assert_eq!(mood_for(0.0, 17, false, false), Mood::Idle);
+        assert_eq!(mood_for(0.0, 20, false, false), Mood::Angry);
+        assert_eq!(mood_for(0.0, 4, false, false), Mood::Sleepy);
+        assert_eq!(mood_for(0.0, 5, false, false), Mood::Idle);
+        assert_eq!(mood_for(95.0, 3, true, false), Mood::Ecstatic);
+        assert_eq!(mood_for(70.0, 0, true, false), Mood::Sleepy);
     }
 
     #[test]
@@ -740,6 +768,8 @@ lines = ["low"]
         let p = DialoguePicker::from_toml(default_dialogues()).unwrap();
         for mood in [
             Mood::Sleepy,
+            Mood::Idle,
+            Mood::Scorn,
             Mood::Angry,
             Mood::Nudging,
             Mood::Happy,

@@ -327,7 +327,7 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
             }
             ui.add_space(6.0);
 
-            let chips_h = if dev { 80.0 } else { 0.0 };
+            let chips_h = if dev { 118.0 } else { 0.0 };
             let avail = (ui.available_height() - chips_h).max(160.0);
             let (rect, _) = ui
                 .allocate_exact_size(Vec2::new(ui.available_width(), avail), egui::Sense::hover());
@@ -386,6 +386,8 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
                     Mood::Nudging => "#FBBF24",
                     Mood::Happy => "#4ADE80",
                     Mood::Ecstatic => "#FACC15",
+                    Mood::Idle => "#93A5D8",
+                    Mood::Scorn => "#FB923C",
                 });
                 let head = Rect::from_center_size(
                     sprite_rect.center() + Vec2::new(0.0, -h * 0.22),
@@ -427,6 +429,8 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
                     }
                     for m in [
                         Mood::Sleepy,
+                        Mood::Idle,
+                        Mood::Scorn,
                         Mood::Angry,
                         Mood::Nudging,
                         Mood::Happy,

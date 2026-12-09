@@ -44,6 +44,7 @@ pub struct Config {
     pub card_radius: f64,
     pub reduce_motion: bool,
     pub mascot_enabled: bool,
+    pub mascot: String,
     pub mascot_size: f64,
     pub bubble_interval_secs: u64,
     pub mascot_dev: bool,
@@ -63,6 +64,7 @@ impl Default for Config {
             card_radius: 28.0,
             reduce_motion: false,
             mascot_enabled: true,
+            mascot: crate::mascot::MASCOT_DEFAULT.to_string(),
             mascot_size: 1.0,
             bubble_interval_secs: 90,
             mascot_dev: false,
@@ -100,6 +102,9 @@ impl Config {
         }
         self.mascot_size = self.mascot_size.clamp(0.25, 4.0);
         self.bubble_interval_secs = self.bubble_interval_secs.clamp(10, 3600);
+        if !crate::mascot::is_valid_mascot(&self.mascot) {
+            self.mascot = crate::mascot::MASCOT_DEFAULT.to_string();
+        }
         if !crate::theme::is_valid_hex(&self.accent) {
             self.accent = Config::default().accent;
         }
@@ -189,6 +194,7 @@ mod tests {
         assert_eq!(c.card_radius, 28.0);
         assert!(!c.reduce_motion);
         assert_eq!(c.bubble_interval_secs, 90);
+        assert_eq!(c.mascot, "nova");
         assert!(!c.mascot_dev);
     }
 
@@ -261,6 +267,7 @@ mod tests {
             text_scale: 5.0,
             card_radius: f64::NAN,
             mascot_size: -1.0,
+            mascot: "bogus".to_string(),
             bubble_interval_secs: 0,
             ..Config::default()
         };
@@ -272,6 +279,7 @@ mod tests {
         assert_eq!(c.text_scale, 1.3);
         assert_eq!(c.card_radius, 28.0);
         assert_eq!(c.mascot_size, 1.0);
+        assert_eq!(c.mascot, "nova");
         assert!(c.bubble_interval_secs >= 10);
     }
 

@@ -107,29 +107,66 @@ fn asset_root() -> PathBuf {
 }
 
 pub struct Sprites {
-    dir: PathBuf,
-    cache: HashMap<(Mood, Frame), Option<egui::TextureHandle>>,
+    roots: Vec<PathBuf>,
+    mascot: String,
+    cache: HashMap<(String, Mood, Frame), Option<egui::TextureHandle>>,
+    resolved: HashMap<(Mood, Frame), Option<egui::TextureHandle>>,
+}
+
+fn mascot_override_root() -> Option<PathBuf> {
+    crate::config::default_config_path()
+        .ok()?
+        .parent()
+        .map(|dir| dir.join("mascots"))
 }
 
 impl Sprites {
-    fn new() -> Self {
-        Self::with_dir(asset_root().join("mascot"))
+    fn new(mascot: &str) -> Self {
+        let mut roots = Vec::new();
+        if let Some(root) = mascot_override_root() {
+            roots.push(root);
+        }
+        roots.push(asset_root().join("mascot"));
+        Self::with_roots(roots, mascot)
     }
 
-    fn with_dir(dir: PathBuf) -> Self {
+    fn with_roots(roots: Vec<PathBuf>, mascot: &str) -> Self {
         Self {
-            dir,
+            roots,
+            mascot: mascot.to_string(),
             cache: HashMap::new(),
+            resolved: HashMap::new(),
         }
     }
 
-    pub fn get_frame(
+    pub fn set_mascot(&mut self, mascot: &str) {
+        self.mascot = mascot.to_string();
+        self.resolved.clear();
+    }
+
+    fn candidates(&self, mood: Mood, frame: Frame) -> Vec<(String, Mood, Frame)> {
+        let mut out = vec![(self.mascot.clone(), mood, frame)];
+        if frame == Frame::Normal {
+            out.push((self.mascot.clone(), Mood::Idle, Frame::Normal));
+        }
+        let default = crate::mascot::MASCOT_DEFAULT.to_string();
+        if self.mascot != default {
+            out.push((default.clone(), mood, frame));
+            if frame == Frame::Normal {
+                out.push((default, Mood::Idle, Frame::Normal));
+            }
+        }
+        out
+    }
+
+    fn load(
         &mut self,
         ctx: &egui::Context,
+        pack: &str,
         mood: Mood,
         frame: Frame,
     ) -> Option<egui::TextureHandle> {
-        let key = (mood, frame);
+        let key = (pack.to_string(), mood, frame);
         if let Some(v) = self.cache.get(&key) {
             return v.clone();
         }
@@ -138,19 +175,47 @@ impl Sprites {
             Frame::Blink => "_blink",
             Frame::Talk => "_talk",
         };
-        let path = self.dir.join(format!("{}{}.png", mood.key(), suffix));
-        let tex = image::open(&path).ok().map(|img| {
-            let rgba = img.to_rgba8();
-            let (w, h) = rgba.dimensions();
-            let image =
-                egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
-            ctx.load_texture(
-                format!("mascot-{}{}", mood.key(), suffix),
-                image,
-                egui::TextureOptions::LINEAR,
-            )
-        });
+        let mut tex = None;
+        for root in &self.roots.clone() {
+            let path = root
+                .join(pack)
+                .join(format!("{}{}.png", mood.key(), suffix));
+            if let Ok(img) = image::open(&path) {
+                let rgba = img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [w as usize, h as usize],
+                    rgba.as_raw(),
+                );
+                tex = Some(ctx.load_texture(
+                    format!("mascot-{pack}-{}{}", mood.key(), suffix),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                ));
+                break;
+            }
+        }
         self.cache.insert(key, tex.clone());
+        tex
+    }
+
+    pub fn get_frame(
+        &mut self,
+        ctx: &egui::Context,
+        mood: Mood,
+        frame: Frame,
+    ) -> Option<egui::TextureHandle> {
+        if let Some(v) = self.resolved.get(&(mood, frame)) {
+            return v.clone();
+        }
+        let mut tex = None;
+        for (pack, m, f) in self.candidates(mood, frame) {
+            tex = self.load(ctx, &pack, m, f);
+            if tex.is_some() {
+                break;
+            }
+        }
+        self.resolved.insert((mood, frame), tex.clone());
         tex
     }
 }
@@ -216,6 +281,7 @@ impl App {
         if first_launch {
             let _ = db.meta_set("mascot_first_launch", "1");
         }
+        let sprites = Sprites::new(&config.mascot);
         let mut app = Self {
             db,
             db_path: db_path.to_path_buf(),
@@ -238,14 +304,14 @@ impl App {
             toasts: Vec::new(),
             dialogue,
             dialogues_path,
-            mood: Mood::Nudging,
+            mood: Mood::Idle,
             prev_mood: None,
             forced_mood: None,
             anim: MascotAnim::default(),
             bubble: None,
             confetti: Confetti::default(),
             confetti_pending: false,
-            sprites: Sprites::new(),
+            sprites,
             stats_range: StatsRange::Days30,
             stats_cache: None,
             day_detail: None,
@@ -618,9 +684,10 @@ impl App {
 
     pub fn recompute_mood(&mut self, new_record: bool) {
         let hour = Local::now().hour();
+        let has_entries = !self.today_entries.is_empty();
         let mood = self
             .forced_mood
-            .unwrap_or_else(|| mascot::mood_for(self.today_score, hour, new_record));
+            .unwrap_or_else(|| mascot::mood_for(self.today_score, hour, has_entries, new_record));
         if mood != self.mood {
             self.prev_mood = Some(self.mood);
             self.anim.set_mood(mood);
@@ -638,6 +705,8 @@ impl App {
             Ok(()) => {
                 let missing = [
                     Mood::Sleepy,
+                    Mood::Idle,
+                    Mood::Scorn,
                     Mood::Angry,
                     Mood::Nudging,
                     Mood::Happy,
@@ -663,6 +732,15 @@ impl App {
     pub fn clear_forced_mood(&mut self) {
         self.forced_mood = None;
         self.recompute_mood(false);
+    }
+
+    pub fn set_mascot(&mut self, id: &str) {
+        if !mascot::is_valid_mascot(id) {
+            return;
+        }
+        self.config.mascot = id.to_string();
+        self.sprites.set_mascot(id);
+        self.save_config();
     }
 
     pub fn apply_theme(&mut self, ctx: &egui::Context) {
@@ -1064,12 +1142,12 @@ mod tests {
     fn optional_frames_load_lazily_and_miss_gracefully() {
         let dir = std::env::temp_dir().join(format!("ct-frames-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("nova")).unwrap();
         image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255]))
-            .save(dir.join("happy_blink.png"))
+            .save(dir.join("nova/happy_blink.png"))
             .unwrap();
         let ctx = egui::Context::default();
-        let mut sprites = Sprites::with_dir(dir.clone());
+        let mut sprites = Sprites::with_roots(vec![dir.clone()], "nova");
         assert!(sprites.get_frame(&ctx, Mood::Happy, Frame::Blink).is_some());
         assert!(sprites.get_frame(&ctx, Mood::Happy, Frame::Talk).is_none());
         assert!(sprites

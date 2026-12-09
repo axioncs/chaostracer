@@ -5,6 +5,7 @@ use egui_extras::{Size, StripBuilder};
 
 use crate::app::App;
 use crate::config::{Config, Density};
+use crate::mascot;
 use crate::model::Category;
 use crate::theme;
 use crate::ui::widgets;
@@ -607,6 +608,36 @@ fn appearance_tab(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
 fn mascot_tab(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
     let pal = app.palette;
     theme::section_card(&pal, ui, "Mascot", |ui| {
+        widgets::setting_row(ui, &pal, "Character", "Sprite pack shown on Today.", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (id, label) in mascot::MASCOTS {
+                    let selected = app.config.mascot == id;
+                    let resp = widgets::pill_button(
+                        ui,
+                        label,
+                        if selected {
+                            theme::readable_on(pal.accent)
+                        } else {
+                            pal.text_dim
+                        },
+                        if selected {
+                            pal.accent
+                        } else {
+                            pal.surface_alt
+                        },
+                        if selected {
+                            theme::brighten(pal.accent, 0.1)
+                        } else {
+                            pal.surface_hover
+                        },
+                        if selected { pal.accent } else { pal.border },
+                    );
+                    if resp.clicked() {
+                        app.set_mascot(id);
+                    }
+                }
+            });
+        });
         widgets::setting_row(ui, &pal, "Mascot enabled", "", |ui| {
             if widgets::toggle_switch(ui, &mut app.config.mascot_enabled, &pal).clicked() {
                 commit_config(app, ctx, false);

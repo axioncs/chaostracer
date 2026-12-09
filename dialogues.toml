@@ -10,6 +10,30 @@ lines = [
   "Go on, finish up. I'll pretend I wasn't yawning.",
 ]
 
+[mood.idle]
+lines = [
+  "Well? I'm still waiting. {score} points is not a day's work.",
+  "Nothing logged. Are you just going to admire the empty chart?",
+  "Hmph. I'll be here when you're ready. Efficiently, hopefully.",
+  "A blank day. Bold strategy. I don't approve, but bold.",
+  "Don't look at me. Log something, then look at me.",
+  "I'm not impatient. You're just slow. There's a difference.",
+  "The day's wasting and you're wasting it with me. Charming.",
+  "Start with anything. Even {category} would be better than this silence.",
+]
+
+[mood.scorn]
+lines = [
+  "{score} points. Is that... all? Don't answer, I can see it.",
+  "Hm. I've seen better ratios from a houseplant.",
+  "You logged that much and got {score}? Impressive. Badly.",
+  "Don't look so proud. The number hasn't changed its mind about you.",
+  "Tch. Fine. I'll pretend I didn't see that score.",
+  "{score}? Even I expected more, and I expect nothing.",
+  "A whole day for {score} points. Astounding. Slowly.",
+  "Keep going at this rate and I'll run out of disappointment. Watch me.",
+]
+
 [mood.angry]
 lines = [
   "Score {score}? Seriously? After all that, this is what you show me?",
@@ -24,7 +48,7 @@ lines = [
 
 [mood.nudging]
 lines = [
-  "Score's {score}. You're close, so... don't stop now, I guess.",
+  "Score's {score}. Not close. Not far. Just get moving.",
   "Are you just going to sit there? The target won't hit itself.",
   "I'm not nagging. I'm stating the obvious. There's a difference.",
   "{score} points. Hm. I've seen worse. Much worse, unfortunately.",
