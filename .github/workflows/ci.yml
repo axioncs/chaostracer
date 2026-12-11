@@ -1,0 +1,25 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32.1.0
+
+      - name: Format, clippy and tests
+        run: nix develop -c bash -c 'cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test'
+
+      - name: Build Nix package
+        run: nix build
