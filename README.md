@@ -44,17 +44,22 @@ compact layout.
 - Config: config dir / `config.toml` (override with `CHAOSTRACER_CONFIG`).
 - Log: `chaostracer.log.<date>` (daily rotation) in the data dir.
 - Dialogues: config dir / `dialogues.toml`; the embedded copy is the fallback.
+- Mascot overrides: config dir / `mascots/<pack>/<mood>.png` (optional).
 - Backups and exports: `<data dir>/exports/`.
 
 ## Mascot art
 
-`assets/mascot/` holds transparent RGBA PNGs at 768x1024:
-`sleepy.png`, `angry.png`, `nudging.png`, `happy.png`, `ecstatic.png`.
-All five must share the same canvas and anchor so swapping moods does not jump.
+`assets/mascot/` holds six selectable packs — `akane`, `aoi`, `camille`,
+`mochi`, `nova`, `violet` (chosen in Settings) — each with seven transparent
+RGBA PNGs at 900x1200, one per mood: `sleepy.png`, `idle.png`, `scorn.png`,
+`angry.png`, `nudging.png`, `happy.png`, `ecstatic.png`. All packs must share
+the same canvas and anchor so swapping moods or packs does not jump.
 Optional `*_blink.png` variants replace the procedural blink squash when
 present. Optional `*_talk.png` variants alternate with the normal frame while
 the speech bubble is typing (~140 ms). Missing files fall back to a labeled
-placeholder; the app never panics on absent art.
+placeholder; the app never panics on absent art. A pack placed in
+`<config dir>/mascots/<pack>/` with the same layout overrides the installed
+art.
 
 The art in `assets/mascot` is licensed separately from the code: all rights
 reserved by the repository owner unless noted.

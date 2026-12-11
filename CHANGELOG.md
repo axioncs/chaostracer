@@ -1,0 +1,31 @@
+# Changelog
+
+## 0.1.1 — Unreleased
+
+### Packaging
+
+- Nix: version derived from `Cargo.toml` instead of a duplicated literal;
+  LICENSE installed to `share/licenses/chaostracer`; `cargo-test` flake
+  check added. `sqlite` remains a Nix build/runtime library: in the Nix
+  sandbox libsqlite3-sys links the system sqlite3 dynamically (the same
+  reason nixpkgs carries a libsqlite3-sys crate override adding it), even
+  though plain cargo and Arch builds statically link the bundled
+  amalgamation.
+- Arch: unused `sqlite` dependency removed from the PKGBUILD (verified:
+  the shipped binary has no `libsqlite3.so.0` NEEDED entry).
+
+### CI
+
+- GitHub Actions gate (fmt, clippy, test, Nix package build) on push to
+  `main` and on pull requests. Tests were previously only run locally.
+
+### Documentation
+
+- README mascot section corrected: six packs, seven moods, 900x1200,
+  user override directory.
+
+## 0.1.0 — 2026-12-10
+
+First release. Today / Stats / Library / Settings screens, SQLite storage
+with JSON/CSV import-export, six mascot packs with mood dialogues, Nix
+flake packaging and Arch package via axioncs/pkgs.
