@@ -1,0 +1,31 @@
+name: nix-cache
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32.1.0
+
+      - name: Build Nix package
+        run: nix build
+
+      - name: Push build to Cachix
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          if [ -z "$CACHIX_AUTH_TOKEN" ]; then
+            echo "::warning::CACHIX_AUTH_TOKEN is not set; skipping cache push"
+            exit 0
+          fi
+          nix run nixpkgs#cachix -- push chaostracer ./result

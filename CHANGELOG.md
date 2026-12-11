@@ -13,6 +13,10 @@
   amalgamation.
 - Arch: unused `sqlite` dependency removed from the PKGBUILD (verified:
   the shipped binary has no `libsqlite3.so.0` NEEDED entry).
+- Nix: the release workflow pushes each built package to the
+  `chaostracer` binary cache on Cachix, so NixOS installations
+  substitute the prebuilt package instead of compiling Rust at
+  install time.
 
 ### CI
 
