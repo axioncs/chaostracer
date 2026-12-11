@@ -7,6 +7,10 @@
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
+
+      cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+      version = cargoToml.package.version;
+
       runtimeLibs = with pkgs; [
         sqlite
         wayland
@@ -19,10 +23,10 @@
         libxrandr
         libxinerama
       ];
-    in {
-      packages.${system}.default = pkgs.rustPlatform.buildRustPackage {
+
+      package = pkgs.rustPlatform.buildRustPackage {
         pname = "chaostracer";
-        version = "0.1.0";
+        inherit version;
         src = ./.;
         cargoLock.lockFile = ./Cargo.lock;
 
@@ -34,22 +38,38 @@
         postInstall = ''
           mkdir -p $out/share/chaostracer/assets $out/share/applications
           mkdir -p $out/share/icons/hicolor/scalable/apps
+          mkdir -p $out/share/licenses/chaostracer
           cp -r assets/mascot assets/fonts $out/share/chaostracer/assets/
           cp chaostracer.desktop $out/share/applications/
           cp assets/chaostracer.svg $out/share/icons/hicolor/scalable/apps/chaostracer.svg
+          cp LICENSE $out/share/licenses/chaostracer/LICENSE
           wrapProgram $out/bin/chaostracer \
             --set CHAOSTRACER_ASSETS $out/share/chaostracer/assets \
             --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs}
         '';
+
+        meta = {
+          description = "Native desktop productivity meter";
+          homepage = "https://github.com/axioncs/chaostracer";
+          license = pkgs.lib.licenses.mit;
+          mainProgram = "chaostracer";
+        };
       };
+    in {
+      packages.${system}.default = package;
+
+      checks.${system}.cargo-test = package.overrideAttrs (_: {
+        buildPhase = "cargo test --locked --release";
+        installPhase = "touch $out";
+      });
 
       apps.${system}.default = {
         type = "app";
-        program = "${self.packages.${system}.default}/bin/chaostracer";
+        program = "${package}/bin/chaostracer";
       };
 
       devShells.${system}.default = pkgs.mkShell {
-        inputsFrom = [ self.packages.${system}.default ];
+        inputsFrom = [ package ];
         packages = [ pkgs.rustfmt pkgs.clippy ];
         shellHook = ''
           export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}:$LD_LIBRARY_PATH"
