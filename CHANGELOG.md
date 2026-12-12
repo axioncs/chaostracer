@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.3 — 2026-12-13
+
+### Fixed
+
+- Edit entry, Library rename, and category icon, colour and daily cap changes
+  were discarded instead of saved.
+- Title suggestions were laid out off screen.
+- Undo failed if a new entry had reused the deleted entry's id.
+- Escape now cancels a category rename instead of saving it.
+- `on_idle` dialogue lines now appear after 30 minutes without a new entry.
+- With animations off, the score ring, entry slide-in and speech bubble no
+  longer animate.
+- Daily cap has a 0.25 h minimum and an empty icon falls back to `•`, so
+  exports stay importable.
+- Desktop entry `StartupWMClass` matches the app id.
+
+### Packaging
+
+- Minimum Rust version corrected to 1.89, as required by the Linux
+  dependency tree.
+
 ## 0.1.2 — 2026-12-12
 
 ### Changed
