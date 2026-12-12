@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 — 2026-12-12
+
+### Changed
+
+- Reduce motion is now on by default. The Appearance setting is presented
+  as "Turn on animations" (opt-in); existing configurations keep their
+  stored `reduce_motion` value.
+
 ## 0.1.1 — 2026-12-11
 
 ### Packaging
