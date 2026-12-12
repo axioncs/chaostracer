@@ -62,7 +62,7 @@ impl Default for Config {
             text_scale: 1.0,
             density: Density::Comfortable,
             card_radius: 28.0,
-            reduce_motion: false,
+            reduce_motion: true,
             mascot_enabled: true,
             mascot: crate::mascot::MASCOT_DEFAULT.to_string(),
             mascot_size: 1.0,
@@ -210,7 +210,7 @@ mod tests {
         assert_eq!(c.text_scale, 1.0);
         assert_eq!(c.density, Density::Comfortable);
         assert_eq!(c.card_radius, 28.0);
-        assert!(!c.reduce_motion);
+        assert!(c.reduce_motion);
         assert_eq!(c.bubble_interval_secs, 90);
         assert_eq!(c.mascot, "nova");
         assert!(!c.mascot_dev);

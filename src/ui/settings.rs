@@ -546,10 +546,12 @@ fn appearance_tab(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
         widgets::setting_row(
             ui,
             &pal,
-            "Reduce motion",
-            "Disables blink, bob, breathing and confetti.",
+            "Turn on animations",
+            "Blink, bob, breathing and confetti. Off by default.",
             |ui| {
-                widgets::toggle_switch(ui, &mut draft.reduce_motion, &pal);
+                let mut animations_on = !draft.reduce_motion;
+                widgets::toggle_switch(ui, &mut animations_on, &pal);
+                draft.reduce_motion = !animations_on;
             },
         );
         ui.horizontal(|ui| {
