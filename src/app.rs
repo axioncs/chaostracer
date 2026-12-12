@@ -82,6 +82,9 @@ pub struct EditState {
     pub validation: Option<String>,
 }
 
+/// Time without a new entry before the mascot says an `on_idle` line.
+const IDLE_AFTER: Duration = Duration::from_secs(30 * 60);
+
 fn load_dialogues(path: &Path) -> DialoguePicker {
     let src = std::fs::read_to_string(path).unwrap_or_else(|_| default_dialogues().to_string());
     DialoguePicker::from_toml(&src).unwrap_or_default()
@@ -260,6 +263,8 @@ pub struct App {
     slide_ins: HashMap<i64, Instant>,
     last_mood_check: Instant,
     last_bubble: Instant,
+    last_log: Instant,
+    idle_spoken: bool,
 }
 
 impl App {
@@ -322,6 +327,8 @@ impl App {
             slide_ins: HashMap::new(),
             last_mood_check: Instant::now(),
             last_bubble: Instant::now(),
+            last_log: Instant::now(),
+            idle_spoken: false,
         };
         app.refresh()?;
         app.recompute_mood(false);
@@ -497,6 +504,8 @@ impl App {
         match result {
             Ok(id) => {
                 self.slide_ins.insert(id, Instant::now());
+                self.last_log = Instant::now();
+                self.idle_spoken = false;
                 self.quick_add.title.clear();
                 self.quick_add.hours = 1.0;
                 self.quick_add.validation = None;
@@ -633,7 +642,7 @@ impl App {
                     if self
                         .last_delete
                         .as_ref()
-                        .is_some_and(|last| last.id == e.id)
+                        .is_some_and(|last| last.created_at == e.created_at)
                     {
                         self.last_delete = None;
                     }
@@ -652,7 +661,11 @@ impl App {
         let Some(start) = self.slide_ins.get(&id).copied() else {
             return 0.0;
         };
-        let t = (start.elapsed().as_secs_f32() / 0.15).clamp(0.0, 1.0);
+        let t = if self.config.reduce_motion {
+            1.0
+        } else {
+            (start.elapsed().as_secs_f32() / 0.15).clamp(0.0, 1.0)
+        };
         if t < 1.0 {
             ctx.request_repaint_after(Duration::from_millis(16));
             40.0 * (1.0 - t)
@@ -705,6 +718,25 @@ impl App {
     fn speak_event_with(&mut self, key: &str, vars: &Vars) {
         let line = self.pick_line(Some(key), vars);
         self.speak(line);
+    }
+
+    /// Speaks one `on_idle` line per quiet stretch, only while it can be seen.
+    fn maybe_speak_idle(&mut self, focused: bool) {
+        let visible = focused && self.screen == Screen::Today && self.config.mascot_enabled;
+        let free = self.bubble.as_ref().is_none_or(|b| b.persistent);
+        if !visible || !free || self.idle_spoken || self.last_log.elapsed() < IDLE_AFTER {
+            return;
+        }
+        self.idle_spoken = true;
+        let mut vars = self.vars();
+        // The idle lines read `{score}` as the distance left to a full score.
+        vars.score = Some(100.0 - self.today_score);
+        vars.category = self
+            .categories
+            .get(self.quick_add.category_idx)
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
+        self.speak_event_with("on_idle", &vars);
     }
 
     pub fn recompute_mood(&mut self, new_record: bool) {
@@ -873,6 +905,7 @@ impl App {
             self.last_bubble = Instant::now();
         }
         let focused = ctx.input(|i| i.focused);
+        self.maybe_speak_idle(focused);
         let still = self.config.reduce_motion
             && self
                 .bubble
@@ -1007,18 +1040,23 @@ impl App {
         if !open {
             cancel = true;
         }
-        if save {
-            self.save_edit(EditState {
-                id: edit.id,
-                title_id: edit.title_id,
-                title,
-                hours,
-                date,
-                note,
-                validation,
-            });
-        } else if cancel {
+        if cancel {
             self.editing = None;
+            return;
+        }
+        // Widgets edit locals; store them or they reset on the next frame.
+        let state = EditState {
+            id: edit.id,
+            title_id: edit.title_id,
+            title,
+            hours,
+            date,
+            note,
+            validation,
+        };
+        self.editing = Some(state.clone());
+        if save {
+            self.save_edit(state);
         }
     }
 }
@@ -1796,5 +1834,267 @@ mod tests {
         );
         assert!(app.stats_cache.is_none());
         let _ = std::fs::remove_file(&backup);
+    }
+
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Shape};
+
+    type Draw = fn(&mut App, &egui::Context);
+    type Texts = Vec<(String, Pos2)>;
+
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<Event>, draw: Draw) -> Texts {
+        fn walk(shape: &Shape, out: &mut Texts) {
+            match shape {
+                Shape::Text(t) => {
+                    out.push((t.galley.text().to_string(), t.pos + t.galley.size() * 0.5))
+                }
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let input = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                Pos2::ZERO,
+                egui::vec2(1200.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |c| draw(app, c));
+        let mut texts = Vec::new();
+        output
+            .shapes
+            .iter()
+            .for_each(|s| walk(&s.shape, &mut texts));
+        texts
+    }
+
+    fn settle(ctx: &egui::Context, app: &mut App, draw: Draw) -> Texts {
+        frame(ctx, app, Vec::new(), draw);
+        frame(ctx, app, Vec::new(), draw)
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn click(ctx: &egui::Context, app: &mut App, pos: Pos2, draw: Draw) {
+        frame(ctx, app, vec![Event::PointerMoved(pos)], draw);
+        frame(ctx, app, vec![button(pos, true)], draw);
+        frame(ctx, app, vec![button(pos, false)], draw);
+    }
+
+    fn key(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn find(texts: &Texts, wanted: &str) -> Pos2 {
+        texts
+            .iter()
+            .rev()
+            .find(|(t, _)| t == wanted)
+            .unwrap_or_else(|| panic!("'{wanted}' not painted: {texts:?}"))
+            .1
+    }
+
+    fn draw_modal(app: &mut App, ctx: &egui::Context) {
+        app.edit_modal(ctx);
+    }
+
+    fn draw_library(app: &mut App, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| ui::library::show(app, ui));
+    }
+
+    fn draw_settings(app: &mut App, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| ui::settings::show(app, ui));
+    }
+
+    fn draw_today(app: &mut App, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| ui::today::show(app, ui));
+    }
+
+    fn categories_app(name: &str) -> App {
+        let mut app = test_app(name);
+        app.screen = Screen::Settings;
+        app.settings.tab = crate::ui::settings::SettingsTab::Categories;
+        app
+    }
+
+    fn logged(app: &mut App, title: &str) {
+        app.quick_add.title = title.into();
+        assert!(app.submit_quick_add());
+    }
+
+    #[test]
+    fn ui_edit_modal_saves_changed_hours() {
+        let mut app = test_app("ui-edit");
+        logged(&mut app, "Edit");
+        let id = app.today_entries[0].id;
+        app.begin_edit(id);
+        let ctx = egui::Context::default();
+        let texts = settle(&ctx, &mut app, draw_modal);
+        click(&ctx, &mut app, find(&texts, "+"), draw_modal);
+        let texts = settle(&ctx, &mut app, draw_modal);
+        click(&ctx, &mut app, find(&texts, "Save"), draw_modal);
+        assert!((app.db.entry(id).unwrap().unwrap().hours - 1.25).abs() < 1e-9);
+        assert!(app.editing.is_none());
+    }
+
+    #[test]
+    fn ui_library_rename_keeps_typed_text() {
+        let mut app = test_app("ui-rename");
+        logged(&mut app, "Old");
+        let id = app.today_entries[0].title_id;
+        app.library.rename = Some((id, "Old".into()));
+        let ctx = egui::Context::default();
+        let texts = settle(&ctx, &mut app, draw_library);
+        click(&ctx, &mut app, find(&texts, "Old"), draw_library);
+        frame(&ctx, &mut app, vec![Event::Text("ZZ".into())], draw_library);
+        let texts = settle(&ctx, &mut app, draw_library);
+        click(&ctx, &mut app, find(&texts, "Rename"), draw_library);
+        let name = app.db.title(id).unwrap().unwrap().name;
+        assert!(name.contains("ZZ"), "{name}");
+    }
+
+    #[test]
+    fn ui_category_icon_persists() {
+        let mut app = categories_app("ui-icon");
+        let cat = app.all_categories[0].clone();
+        let ctx = egui::Context::default();
+        let texts = settle(&ctx, &mut app, draw_settings);
+        click(&ctx, &mut app, find(&texts, &cat.icon), draw_settings);
+        frame(&ctx, &mut app, vec![Event::Text("Q".into())], draw_settings);
+        let texts = settle(&ctx, &mut app, draw_settings);
+        click(&ctx, &mut app, find(&texts, "Categories"), draw_settings);
+        settle(&ctx, &mut app, draw_settings);
+        let icon = app.db.category(cat.id).unwrap().unwrap().icon;
+        assert!(icon.contains('Q'), "{icon}");
+    }
+
+    #[test]
+    fn ui_category_cap_drag_persists() {
+        let mut app = categories_app("ui-cap");
+        let id = app.all_categories[0].id;
+        let ctx = egui::Context::default();
+        let texts = settle(&ctx, &mut app, draw_settings);
+        let checkbox = texts.iter().find(|(t, _)| t == "Daily cap").unwrap().1;
+        click(&ctx, &mut app, checkbox, draw_settings);
+        let texts = settle(&ctx, &mut app, draw_settings);
+        let from = texts.iter().find(|(t, _)| t.ends_with(" h")).unwrap().1;
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerMoved(from)],
+            draw_settings,
+        );
+        frame(&ctx, &mut app, vec![button(from, true)], draw_settings);
+        let mut to = from;
+        for _ in 0..6 {
+            to.x += 10.0;
+            frame(&ctx, &mut app, vec![Event::PointerMoved(to)], draw_settings);
+        }
+        frame(&ctx, &mut app, vec![button(to, false)], draw_settings);
+        settle(&ctx, &mut app, draw_settings);
+        let cap = app.db.category(id).unwrap().unwrap().daily_cap_h.unwrap();
+        assert!(cap > 2.0, "{cap}");
+    }
+
+    #[test]
+    fn ui_category_colour_change_commits() {
+        let mut app = categories_app("ui-colour");
+        let id = app.all_categories[0].id;
+        let ctx = egui::Context::default();
+        settle(&ctx, &mut app, draw_settings);
+        app.settings.drafts[0].color = "#FF0000".into();
+        settle(&ctx, &mut app, draw_settings);
+        assert_eq!(app.db.category(id).unwrap().unwrap().color, "#FF0000");
+    }
+
+    #[test]
+    fn ui_escape_cancels_category_rename() {
+        let mut app = categories_app("ui-escape");
+        let cat = app.all_categories[0].clone();
+        app.settings.rename = Some((cat.id, "Typed".into()));
+        let ctx = egui::Context::default();
+        let texts = settle(&ctx, &mut app, draw_settings);
+        click(&ctx, &mut app, find(&texts, "Typed"), draw_settings);
+        frame(&ctx, &mut app, vec![key(Key::Escape)], draw_settings);
+        settle(&ctx, &mut app, draw_settings);
+        assert_eq!(app.db.category(cat.id).unwrap().unwrap().name, cat.name);
+        assert!(app.settings.rename.is_none());
+    }
+
+    #[test]
+    fn ui_title_suggestion_is_clickable() {
+        let mut app = test_app("ui-suggest");
+        logged(&mut app, "Algebra");
+        app.quick_add.title = "Alg".into();
+        app.today_entries.clear();
+        app.toasts.clear();
+        let ctx = egui::Context::default();
+        settle(&ctx, &mut app, draw_today);
+        let texts = settle(&ctx, &mut app, draw_today);
+        click(&ctx, &mut app, find(&texts, "Algebra"), draw_today);
+        assert_eq!(app.quick_add.title, "Algebra");
+    }
+
+    #[test]
+    fn write_draft_never_stores_unimportable_values() {
+        let mut app = test_app("draft-guard");
+        let cat = app.all_categories[0].clone();
+        let draft = crate::ui::settings::CategoryDraft {
+            id: cat.id,
+            name: cat.name,
+            color: cat.color,
+            icon: "  ".into(),
+            weight: 1.0,
+            cap: 0.0,
+            has_cap: true,
+        };
+        crate::ui::settings::write_draft(&mut app, &draft);
+        let stored = app.db.category(cat.id).unwrap().unwrap();
+        assert_eq!(stored.icon, "•");
+        assert_eq!(stored.daily_cap_h, Some(0.25));
+    }
+
+    #[test]
+    fn undo_survives_a_reused_id_and_never_duplicates() {
+        let mut app = test_app("undo-reuse");
+        logged(&mut app, "first");
+        app.delete_entry(app.today_entries[0].id);
+        logged(&mut app, "second");
+        let deleted = app.last_delete.clone().unwrap();
+        app.apply_undo(Undo::RestoreEntry(deleted.clone()));
+        assert_eq!(app.entry_count, 2);
+        app.apply_undo(Undo::RestoreEntry(deleted));
+        assert_eq!(app.entry_count, 2);
+    }
+
+    #[test]
+    fn idle_line_is_spoken_once_per_quiet_stretch() {
+        let mut app = test_app("idle-line");
+        app.dialogue = DialoguePicker::from_toml(default_dialogues()).unwrap();
+        app.bubble = None;
+        app.maybe_speak_idle(true);
+        assert!(app.bubble.is_none(), "too early");
+        let Some(past) = Instant::now().checked_sub(IDLE_AFTER) else {
+            return; // the monotonic clock is younger than the idle window
+        };
+        app.last_log = past;
+        app.maybe_speak_idle(true);
+        assert!(app.bubble.as_ref().is_some_and(|b| !b.persistent));
+        app.bubble = None;
+        app.maybe_speak_idle(true);
+        assert!(app.bubble.is_none(), "repeated");
     }
 }

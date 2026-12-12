@@ -52,7 +52,7 @@ pub enum Frame {
 
 /// Base frame: `Talk` alternates with `Normal` while the bubble is typing.
 pub fn select_frame(has_talk: bool, typing: bool, time: f32) -> Frame {
-    if has_talk && typing && ((time.max(0.0) / 0.14) as u32) % 2 == 0 {
+    if has_talk && typing && ((time.max(0.0) / 0.14) as u32) & 1 == 0 {
         return Frame::Talk;
     }
     Frame::Normal

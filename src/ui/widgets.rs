@@ -418,15 +418,17 @@ pub fn logo(ui: &mut Ui, size: f32, palette: &Palette) {
     p.circle_filled(c, size * 0.085, palette.accent2);
 }
 
-pub fn score_ring(ui: &mut Ui, size: f32, score: f64, palette: &Palette) {
+pub fn score_ring(ui: &mut Ui, size: f32, score: f64, animate: bool, palette: &Palette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let painter = ui.painter();
     let center = rect.center();
     let thick = (size * 0.1).max(10.0);
     let radius = size * 0.5 - thick;
-    let animated = ui
-        .ctx()
-        .animate_value_with_time(Id::new("score-ring-value"), score as f32, 0.6);
+    let animated = ui.ctx().animate_value_with_time(
+        Id::new("score-ring-value"),
+        score as f32,
+        if animate { 0.6 } else { 0.0 },
+    );
     let filled = (animated / 100.0).clamp(0.0, 1.0);
     let color = palette.score_color(score);
 

@@ -143,15 +143,21 @@ fn percent(v: f64, _range: std::ops::RangeInclusive<usize>) -> String {
     format!("{:.0}%", v * 100.0)
 }
 
+const MIN_CAP_H: f64 = 0.25;
+
 pub fn write_draft(app: &mut App, draft: &CategoryDraft) {
     let Ok(Some(mut c)) = app.db.category(draft.id) else {
         app.push_toast("Category no longer exists");
         return;
     };
     c.color = draft.color.clone();
-    c.icon = draft.icon.clone();
+    // Import rejects an empty icon or a zero cap, so never store either.
+    c.icon = match draft.icon.trim() {
+        "" => "•".to_string(),
+        icon => icon.to_string(),
+    };
     c.weight = draft.weight;
-    c.daily_cap_h = if draft.has_cap { Some(draft.cap) } else { None };
+    c.daily_cap_h = draft.has_cap.then(|| draft.cap.clamp(MIN_CAP_H, 24.0));
     if let Err(e) = app.db.update_category(&c) {
         app.push_error(format!("Category update failed: {e}"));
         return;
@@ -281,7 +287,13 @@ fn categories_tab(app: &mut App, ui: &mut Ui) {
                             if color_resp.changed() {
                                 d.color = theme::color_to_hex(color);
                             }
-                            if color_resp.drag_stopped() || color_resp.lost_focus() {
+                            // The picker is a popup, so the button never reports
+                            // a drag: commit once the pointer is up.
+                            let recoloured = app
+                                .all_categories
+                                .iter()
+                                .any(|c| c.id == d.id && c.color != d.color);
+                            if recoloured && !ui.input(|i| i.pointer.any_down()) {
                                 commit = true;
                             }
                             let icon_resp = ui.add(
@@ -311,9 +323,9 @@ fn categories_tab(app: &mut App, ui: &mut Ui) {
                                 if resp.changed() {
                                     app.settings.rename = Some((d.id, text.clone()));
                                 }
-                                if resp.has_focus()
-                                    && ui.input(|inp| inp.key_pressed(egui::Key::Escape))
-                                {
+                                // Escape drops focus before this runs, so test the
+                                // key alone or it would commit through lost_focus.
+                                if ui.input(|inp| inp.key_pressed(egui::Key::Escape)) {
                                     app.settings.rename = None;
                                 } else if (resp.has_focus()
                                     && ui.input(|inp| inp.key_pressed(egui::Key::Enter)))
@@ -371,7 +383,7 @@ fn categories_tab(app: &mut App, ui: &mut Ui) {
                                 let resp = ui.add(
                                     egui::DragValue::new(&mut d.cap)
                                         .speed(0.1)
-                                        .range(0.0..=24.0)
+                                        .range(MIN_CAP_H..=24.0)
                                         .suffix(" h"),
                                 );
                                 if resp.drag_stopped() || resp.lost_focus() {
@@ -381,11 +393,19 @@ fn categories_tab(app: &mut App, ui: &mut Ui) {
                         });
                     });
                 });
+            // Keep in-progress edits; skip if a move or archive resynced the list.
+            if app.settings.drafts.get(i).is_some_and(|x| x.id == d.id) {
+                app.settings.drafts[i] = d.clone();
+            }
             if let Some((rid, text)) = rename_commit {
                 rename_category(app, rid, &text);
             } else if commit {
+                if d.icon.trim().is_empty()
+                    && app.settings.drafts.get(i).is_some_and(|x| x.id == d.id)
+                {
+                    app.settings.drafts[i].icon = "•".to_string();
+                }
                 write_draft(app, &d);
-                app.settings.drafts[i] = d;
             }
             ui.add_space(6.0);
         }

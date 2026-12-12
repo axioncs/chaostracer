@@ -598,9 +598,20 @@ impl Db {
                 e.title_id
             );
         }
+        let restored: bool = self.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM entries WHERE created_at = ?1 AND title_id = ?2)",
+            params![e.created_at, e.title_id],
+            |r| r.get(0),
+        )?;
+        if restored {
+            anyhow::bail!("entry is already restored");
+        }
+        // SQLite may have reused the id; a NULL id assigns a fresh one.
         self.conn().execute(
             "INSERT INTO entries (id, date, title_id, hours, note, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             VALUES (
+                 CASE WHEN EXISTS(SELECT 1 FROM entries WHERE id = ?1) THEN NULL ELSE ?1 END,
+                 ?2, ?3, ?4, ?5, ?6)",
             params![
                 e.id,
                 e.date.format("%Y-%m-%d").to_string(),

@@ -25,7 +25,7 @@ fn score_card(app: &mut App, ui: &mut Ui) {
     theme::card_frame(&pal, ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            widgets::score_ring(ui, 150.0, score, &pal);
+            widgets::score_ring(ui, 150.0, score, !app.config.reduce_motion, &pal);
             ui.add_space(14.0);
             ui.vertical(|ui| {
                 ui.label(theme::heavy("Daily score").size(theme::fs(24.0)));
@@ -163,17 +163,24 @@ fn quick_add(app: &mut App, ui: &mut Ui) {
             }
         });
         ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.label("Title");
+        // Top-aligned so the suggestion list can sit under the field.
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.add_space(8.0);
+                ui.label("Title");
+            });
             let suggestions = app.quick_add_titles().to_vec();
-            let resp = widgets::autocomplete_text(
-                ui,
-                Id::new("quick-add-title"),
-                &mut app.quick_add.title,
-                &suggestions,
-                "type to search or enter a new title",
-                &pal,
-            );
+            let field = ui.vertical(|ui| {
+                widgets::autocomplete_text(
+                    ui,
+                    Id::new("quick-add-title"),
+                    &mut app.quick_add.title,
+                    &suggestions,
+                    "type to search or enter a new title",
+                    &pal,
+                )
+            });
+            let resp = field.inner;
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 app.submit_quick_add();
             }
@@ -288,6 +295,11 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
     let shake = app.anim.shake_offset();
     let (sx, sy) = app.anim.scale();
     let mut bubble = app.bubble.take();
+    if app.config.reduce_motion {
+        if let Some(b) = bubble.as_mut() {
+            b.skipped = true; // show the whole line at once, no typewriter
+        }
+    }
     let typing = bubble.as_ref().is_some_and(|b| !b.skipped);
     let talk_tex = app.sprites.get_frame(ui.ctx(), mood, Frame::Talk);
     let blink_tex = app.sprites.get_frame(ui.ctx(), mood, Frame::Blink);

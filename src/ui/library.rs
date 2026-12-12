@@ -328,10 +328,13 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
                     }
                 });
             });
+        // Keep the typed text for the next frame unless Cancel cleared it.
+        if app.library.rename.is_some() {
+            app.library.rename = Some((id, text.clone()));
+        }
         if save {
             if let Err(e) = rename_title(app, id, &text) {
                 app.push_toast(e);
-                app.library.rename = Some((id, text));
             }
         }
         if !open {

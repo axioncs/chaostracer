@@ -45,7 +45,7 @@ compact layout.
 - Log: `chaostracer.log.<date>` (daily rotation) in the data dir.
 - Dialogues: config dir / `dialogues.toml`; the embedded copy is the fallback.
 - Mascot overrides: config dir / `mascots/<pack>/<mood>.png` (optional).
-- Backups and exports: `<data dir>/exports/`.
+- Exports: `<data dir>/exports/`. Reset backups: `<data dir>/`.
 
 ## Mascot art
 
