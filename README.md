@@ -51,7 +51,7 @@ compact layout.
 
 `assets/mascot/` holds six selectable packs — `akane`, `aoi`, `camille`,
 `mochi`, `nova`, `violet` (chosen in Settings) — each with seven transparent
-RGBA PNGs at 900x1200, one per mood: `sleepy.png`, `idle.png`, `scorn.png`,
+RGBA PNGs at 1800x2400, one per mood: `sleepy.png`, `idle.png`, `scorn.png`,
 `angry.png`, `nudging.png`, `happy.png`, `ecstatic.png`. All packs must share
 the same canvas and anchor so swapping moods or packs does not jump.
 Optional `*_blink.png` variants replace the procedural blink squash when
