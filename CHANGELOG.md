@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.0 — 2026-12-21
+
+### Changed
+
+- Upgraded egui/eframe from 0.33.3 to 0.38.1: the default renderer is now
+  `wgpu`, text is rasterized with hinting, missing glyphs fall back to
+  system fonts, and the app entry point is split into `logic` and `ui`.
+- Raised the minimum Rust version to 1.95, as required by egui 0.36.
+- The edit-entry date picker works on jiff dates, as required by
+  egui_extras 0.38; stored dates remain chrono ISO dates.
+- All six mascot packs were upscaled from 900x1200 to 1800x2400 with
+  edge-clean sharpening; alpha and colours are preserved and no halos were
+  introduced.
+
+### Fixed
+
+- The app is no longer flagged as unresponsive by the compositor (Hyprland's
+  "Application Not Responding" dialog) when its window sits on another
+  workspace: repaints are no longer requested while unfocused, so the event
+  loop keeps answering `xdg_wm_base.ping`.
+
 ## 0.1.3 — 2026-12-13
 
 ### Fixed
