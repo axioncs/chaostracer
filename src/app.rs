@@ -331,7 +331,11 @@ impl App {
             idle_spoken: false,
         };
         app.refresh()?;
+        // set_mood reads reduce_motion to decide on the crossfade; sync it before
+        // the initial mood resolution, which should snap rather than fade in.
+        app.anim.reduce_motion = app.config.reduce_motion;
         app.recompute_mood(false);
+        app.anim.fade = 1.0;
         app.show_mood_line();
         if first_launch {
             app.speak_event("on_first_launch");
@@ -1129,6 +1133,12 @@ mod tests {
             let _ = std::fs::remove_file(p);
         }
         App::new_with(&path, Config::default(), config).expect("app with temp db and config")
+    }
+
+    #[test]
+    fn startup_mood_snaps_without_crossfade() {
+        let app = test_app("startup-snap");
+        assert_eq!(app.anim.crossfade(), 1.0, "initial mood must not crossfade");
     }
 
     #[test]
