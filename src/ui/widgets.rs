@@ -424,6 +424,8 @@ pub fn score_ring(ui: &mut Ui, size: f32, score: f64, animate: bool, palette: &P
     let center = rect.center();
     let thick = (size * 0.1).max(10.0);
     let radius = size * 0.5 - thick;
+    // Value animations request repaints every frame; never while unfocused.
+    let animate = animate && ui.ctx().input(|i| i.focused);
     let animated = ui.ctx().animate_value_with_time(
         Id::new("score-ring-value"),
         score as f32,

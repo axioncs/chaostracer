@@ -661,7 +661,7 @@ impl App {
         let Some(start) = self.slide_ins.get(&id).copied() else {
             return 0.0;
         };
-        let t = if self.config.reduce_motion {
+        let t = if self.config.reduce_motion || !ctx.input(|i| i.focused) {
             1.0
         } else {
             (start.elapsed().as_secs_f32() / 0.15).clamp(0.0, 1.0)
@@ -906,6 +906,12 @@ impl App {
         }
         let focused = ctx.input(|i| i.focused);
         self.maybe_speak_idle(focused);
+        if !focused {
+            // Repainting an invisible surface stalls in swap_buffers and kills
+            // the event loop, so compositors ping-flag us as unresponsive.
+            // Everything below is catch-up-safe on the next focused frame.
+            return;
+        }
         let still = self.config.reduce_motion
             && self
                 .bubble
