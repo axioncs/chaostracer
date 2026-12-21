@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 — 2026-12-21
+
+### Fixed
+
+- The mascot no longer morphs slowly between two expressions when the app
+  opens: the initial mood now resolves instantly instead of crossfading from
+  the placeholder mood, which also ignored the motion setting. Mood changes
+  during a session still crossfade as before.
+
 ## 0.2.0 — 2026-12-21
 
 ### Changed
