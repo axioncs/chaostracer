@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chrono::{Local, NaiveDate, Timelike};
+use chrono::{Datelike, Local, NaiveDate, Timelike};
 use egui::{Id, Key, Ui};
 use rand::Rng;
 
@@ -814,7 +814,7 @@ impl App {
             .with_card_radius(self.config.card_radius as f32);
         theme::set_text_scale(self.config.text_scale as f32);
         ctx.set_zoom_factor(self.config.ui_scale as f32);
-        ctx.set_style(theme::style(
+        ctx.set_global_style(theme::style(
             &self.palette,
             self.config.text_scale as f32,
             self.config.density.factor(),
@@ -847,7 +847,7 @@ impl App {
         }
         if ctx.input(|i| i.key_pressed(Key::N)) {
             self.screen = Screen::Today;
-            ctx.memory_mut(|m| m.request_focus(Id::new("quick-add-title")));
+            ctx.memory_mut(|m| m.request_focus(Id::unique("quick-add-title")));
         }
         for (key, screen) in [
             (Key::Num1, Screen::Today),
@@ -859,7 +859,7 @@ impl App {
                 self.screen = screen;
             }
         }
-        if ctx.input(|i| i.key_pressed(Key::Z)) && !ctx.wants_keyboard_input() {
+        if ctx.input(|i| i.key_pressed(Key::Z)) && !ctx.egui_wants_keyboard_input() {
             if let Some(entry) = self.last_delete.clone() {
                 self.apply_undo(Undo::RestoreEntry(entry));
             }
@@ -935,16 +935,16 @@ impl App {
         self.screen == Screen::Today && self.config.mascot_enabled && focused
     }
 
-    fn sidebar(&mut self, ctx: &egui::Context) {
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
         let pal = self.palette;
         let mut next = self.screen;
-        egui::TopBottomPanel::top("sidebar")
+        egui::Panel::top("sidebar")
             .frame(
                 egui::Frame::NONE
                     .fill(egui::Color32::TRANSPARENT)
                     .inner_margin(egui::Margin::symmetric(24, 14)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui::widgets::logo(ui, 34.0, &pal);
                     ui.label(
@@ -997,7 +997,8 @@ impl App {
         };
         let title = edit.title;
         let mut hours = edit.hours;
-        let mut date = edit.date;
+        let date = edit.date;
+        let mut picked = picked_date(date);
         let mut note = edit.note;
         let validation = edit.validation;
         let mut save = false;
@@ -1028,7 +1029,7 @@ impl App {
                     }
                 });
                 ui.label("Date");
-                ui.add(egui_extras::DatePickerButton::new(&mut date).id_salt("edit-date"));
+                ui.add(egui_extras::DatePickerButton::new(&mut picked).id_salt("edit-date"));
                 ui.label("Note");
                 ui.text_edit_singleline(&mut note);
                 if let Some(v) = &validation {
@@ -1056,7 +1057,7 @@ impl App {
             title_id: edit.title_id,
             title,
             hours,
-            date,
+            date: naive_date(picked),
             note,
             validation,
         };
@@ -1067,14 +1068,28 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+fn picked_date(d: NaiveDate) -> jiff::civil::Date {
+    jiff::civil::Date::new(d.year() as i16, d.month() as i8, d.day() as i8)
+        .expect("database date is valid")
+}
+
+fn naive_date(d: jiff::civil::Date) -> NaiveDate {
+    NaiveDate::from_ymd_opt(d.year() as i32, d.month() as u32, d.day() as u32)
+        .expect("picker date is valid")
+}
+
+impl App {
+    pub fn logic(&mut self, ctx: &egui::Context) {
         self.sync_zoom_factor(ctx);
-        ui::widgets::background_gradient(ctx, &self.palette);
         self.handle_shortcuts(ctx);
         self.tick_animation(ctx);
+    }
 
-        self.sidebar(ctx);
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        ui::widgets::background_gradient(&ctx, &self.palette);
+
+        self.sidebar(ui);
 
         let screen = self.screen;
         egui::CentralPanel::default()
@@ -1084,18 +1099,18 @@ impl eframe::App for App {
                 top: 8,
                 bottom: 20,
             }))
-            .show(ctx, |ui: &mut Ui| match screen {
+            .show(ui, |ui: &mut Ui| match screen {
                 Screen::Today => ui::today::show(self, ui),
                 Screen::Stats => ui::stats::show(self, ui),
                 Screen::Library => ui::library::show(self, ui),
                 Screen::Settings => ui::settings::show(self, ui),
             });
 
-        self.edit_modal(ctx);
+        self.edit_modal(&ctx);
 
         let mut toasts = std::mem::take(&mut self.toasts);
         let pal = self.palette;
-        ui::widgets::toast_stack(ctx, &mut toasts, &pal, |undo| self.apply_undo(undo));
+        ui::widgets::toast_stack(&ctx, &mut toasts, &pal, |undo| self.apply_undo(undo));
         self.toasts = toasts;
     }
 }
@@ -1466,14 +1481,19 @@ mod tests {
         assert!(app.palette.bg.r() > crate::theme::hex("#15101D").r());
         assert_eq!(app.palette.card_radius, 14.0);
         assert_eq!(app.palette.control_radius, 8.0);
-        assert_eq!(ctx.style().visuals.hyperlink_color, egui::Color32::RED);
+        assert_eq!(
+            ctx.global_style().visuals.hyperlink_color,
+            egui::Color32::RED
+        );
         // Spacing follows density only; ui_scale no longer scales the style.
-        assert!((ctx.style().spacing.item_spacing.x - 10.0).abs() < 1e-6);
-        let st = ctx.style();
+        assert!((ctx.global_style().spacing.item_spacing.x - 10.0).abs() < 1e-6);
+        let st = ctx.global_style();
         let body = &st.text_styles[&egui::TextStyle::Body];
         assert!((body.size - 16.8).abs() < 1e-4, "body size {body:?}");
         // set_zoom_factor lands at the start of the next pass.
-        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
         assert!((ctx.zoom_factor() - 1.5).abs() < 1e-6);
     }
 
@@ -1482,7 +1502,9 @@ mod tests {
         let mut app = test_app("zoom-sync");
         let ctx = egui::Context::default();
         ctx.set_zoom_factor(1.3);
-        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
         assert!((ctx.zoom_factor() - 1.3).abs() < 1e-6);
         assert_eq!(app.config.ui_scale, 1.0);
         app.sync_zoom_factor(&ctx);
@@ -1506,6 +1528,7 @@ mod tests {
         app.ensure_stats();
 
         let ctx = egui::Context::default();
+        ctx.input_mut(|i| i.max_texture_side = 4096);
         app.select_day(Some(today));
         crate::db::reset_query_count();
         fn input() -> egui::RawInput {
@@ -1517,26 +1540,34 @@ mod tests {
                 ..Default::default()
             }
         }
-        let _ = ctx.run(input(), |ctx| {
+        ctx.run_ui(input(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui::today::show(&mut app, ui);
             });
-        });
-        let _ = ctx.run(input(), |ctx| {
+        })
+        .textures_delta
+        .clear();
+        ctx.run_ui(input(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui::stats::show(&mut app, ui);
             });
-        });
-        let _ = ctx.run(input(), |ctx| {
+        })
+        .textures_delta
+        .clear();
+        ctx.run_ui(input(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui::library::show(&mut app, ui);
             });
-        });
-        let _ = ctx.run(input(), |ctx| {
+        })
+        .textures_delta
+        .clear();
+        ctx.run_ui(input(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui::settings::show(&mut app, ui);
             });
-        });
+        })
+        .textures_delta
+        .clear();
         assert_eq!(crate::db::query_count(), 0, "draw path issued SQL");
     }
 
@@ -1844,10 +1875,13 @@ mod tests {
 
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Shape};
 
-    type Draw = fn(&mut App, &egui::Context);
+    type Draw = fn(&mut App, &mut egui::Ui);
     type Texts = Vec<(String, Pos2)>;
 
     fn frame(ctx: &egui::Context, app: &mut App, events: Vec<Event>, draw: Draw) -> Texts {
+        // 2400px mascot sprites exceed a bare Context's 2048 default; native
+        // backends report the device limit instead.
+        ctx.input_mut(|i| i.max_texture_side = 4096);
         fn walk(shape: &Shape, out: &mut Texts) {
             match shape {
                 Shape::Text(t) => {
@@ -1865,7 +1899,8 @@ mod tests {
             events,
             ..Default::default()
         };
-        let output = ctx.run(input, |c| draw(app, c));
+        let mut output = ctx.run_ui(input, |c| draw(app, c));
+        output.textures_delta.clear();
         let mut texts = Vec::new();
         output
             .shapes
@@ -1913,20 +1948,20 @@ mod tests {
             .1
     }
 
-    fn draw_modal(app: &mut App, ctx: &egui::Context) {
-        app.edit_modal(ctx);
+    fn draw_modal(app: &mut App, ui: &mut egui::Ui) {
+        app.edit_modal(ui.ctx());
     }
 
-    fn draw_library(app: &mut App, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| ui::library::show(app, ui));
+    fn draw_library(app: &mut App, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| ui::library::show(app, ui));
     }
 
-    fn draw_settings(app: &mut App, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| ui::settings::show(app, ui));
+    fn draw_settings(app: &mut App, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| ui::settings::show(app, ui));
     }
 
-    fn draw_today(app: &mut App, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| ui::today::show(app, ui));
+    fn draw_today(app: &mut App, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| ui::today::show(app, ui));
     }
 
     fn categories_app(name: &str) -> App {

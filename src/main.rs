@@ -159,19 +159,8 @@ struct StartupApp {
 }
 
 impl eframe::App for StartupApp {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if let Some(error) = &self.error {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.label(format!("ChaosTracer failed to start\n\n{error}"));
-                    if ui.button("Close").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
-            });
-            return;
-        }
-        if self.state.is_none() {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.state.is_none() && self.error.is_none() {
             match app::App::new(&self.db_path) {
                 Ok(a) => {
                     let fonts = theme::load_fonts();
@@ -182,23 +171,39 @@ impl eframe::App for StartupApp {
                     self.state = Some(a);
                     // Fonts only take effect next pass; drawing now would hit missing families.
                     ctx.request_repaint();
-                    return;
                 }
                 Err(e) => {
                     tracing::error!("failed to start: {e:#}");
                     eprintln!("chaostracer: failed to start: {e:#}");
                     self.error = Some(format!("{e:#}"));
-                    return;
                 }
             }
+            return;
+        }
+        if let Some(app) = self.state.as_mut() {
+            app.logic(ctx);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(error) = &self.error {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.label(format!("ChaosTracer failed to start\n\n{error}"));
+                    if ui.button("Close").clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            });
+            return;
         }
         if let Some(app) = self.state.as_mut() {
             if !self.fonts_ready {
                 self.fonts_ready = true;
                 theme::mark_fonts_ready();
-                app.apply_theme(ctx);
+                app.apply_theme(ui.ctx());
             }
-            app.update(ctx, frame);
+            app.ui(ui);
         }
     }
 }

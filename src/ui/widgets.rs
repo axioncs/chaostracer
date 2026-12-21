@@ -427,7 +427,7 @@ pub fn score_ring(ui: &mut Ui, size: f32, score: f64, animate: bool, palette: &P
     // Value animations request repaints every frame; never while unfocused.
     let animate = animate && ui.ctx().input(|i| i.focused);
     let animated = ui.ctx().animate_value_with_time(
-        Id::new("score-ring-value"),
+        Id::unique("score-ring-value"),
         score as f32,
         if animate { 0.6 } else { 0.0 },
     );
@@ -607,7 +607,7 @@ pub fn toast_stack(
     }
 
     let mut dismissed: Vec<usize> = Vec::new();
-    egui::Area::new(Id::new("chaostracer-toasts"))
+    egui::Area::new(Id::unique("chaostracer-toasts"))
         .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -16.0))
         .show(ctx, |ui| {
             ui.set_width(300.0);
@@ -775,7 +775,11 @@ pub fn speech_bubble_at(
     painter.rect_filled(rect, CornerRadius::same(18), palette.bubble);
     painter.galley(rect.min + Vec2::new(16.0, 12.0), galley, palette.text);
     if ui
-        .interact(rect, ui.id().with("speech-bubble"), egui::Sense::click())
+        .interact(
+            rect,
+            ui.scope_id().with("speech-bubble"),
+            egui::Sense::click(),
+        )
         .clicked()
     {
         bubble.skipped = true;
@@ -877,7 +881,7 @@ pub fn bar_chart(
             egui::pos2(rect.left() + i as f32 * slot + 1.0, baseline - h),
             egui::pos2(rect.left() + (i as f32 + 1.0) * slot - 1.0, baseline),
         );
-        let resp = ui.interact(bar, Id::new(("bar", date)), egui::Sense::click());
+        let resp = ui.interact(bar, Id::unique(("bar", date)), egui::Sense::click());
         painter.rect_filled(
             bar,
             CornerRadius::same(2),
@@ -992,7 +996,7 @@ pub fn heatmap(
                 palette.success,
                 palette.gold,
             ][level];
-            let resp = ui.interact(r, Id::new(("heat", date)), egui::Sense::click());
+            let resp = ui.interact(r, Id::unique(("heat", date)), egui::Sense::click());
             painter.rect_filled(
                 r,
                 CornerRadius::same(3),

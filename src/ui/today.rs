@@ -173,7 +173,7 @@ fn quick_add(app: &mut App, ui: &mut Ui) {
             let field = ui.vertical(|ui| {
                 widgets::autocomplete_text(
                     ui,
-                    Id::new("quick-add-title"),
+                    Id::unique("quick-add-title"),
                     &mut app.quick_add.title,
                     &suggestions,
                     "type to search or enter a new title",
