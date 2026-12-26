@@ -6,7 +6,12 @@
   outputs = { self, nixpkgs }:
     let
       system = "x86_64-linux";
-      pkgs = import nixpkgs { inherit system; };
+      # The mascot art is all rights reserved, so the package is not wholly free.
+      # Allow exactly this package, so `nix build` and flake inputs keep working.
+      pkgs = import nixpkgs {
+        inherit system;
+        config.allowUnfreePredicate = p: nixpkgs.lib.getName p == "chaostracer";
+      };
 
       cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
       version = cargoToml.package.version;
@@ -43,6 +48,7 @@
           cp chaostracer.desktop $out/share/applications/
           cp assets/chaostracer.svg $out/share/icons/hicolor/scalable/apps/chaostracer.svg
           cp LICENSE $out/share/licenses/chaostracer/LICENSE
+          cp assets/mascot/LICENSE $out/share/licenses/chaostracer/LICENSE.mascot-art
           wrapProgram $out/bin/chaostracer \
             --set CHAOSTRACER_ASSETS $out/share/chaostracer/assets \
             --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs}
@@ -51,7 +57,10 @@
         meta = {
           description = "Native desktop productivity meter";
           homepage = "https://github.com/axioncs/chaostracer";
-          license = pkgs.lib.licenses.mit;
+          license = [
+            pkgs.lib.licenses.mit # code
+            pkgs.lib.licenses.unfree # mascot art: assets/mascot/LICENSE
+          ];
           mainProgram = "chaostracer";
         };
       };

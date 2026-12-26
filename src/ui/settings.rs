@@ -902,6 +902,9 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
                 ui.label(egui::RichText::new(change).color(app.palette.warn));
             }
             ui.add_space(6.0);
+            if run.mode == crate::db::ImportMode::Replace {
+                ui.label("Current data is backed up to the data folder first.");
+            }
             if ui.button("Confirm import").clicked() {
                 confirm = true;
             }

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Local, NaiveDate, Timelike};
@@ -91,29 +92,62 @@ fn load_dialogues(path: &Path) -> DialoguePicker {
 }
 
 fn asset_root() -> PathBuf {
-    if let Ok(path) = std::env::var("CHAOSTRACER_ASSETS") {
-        if !path.trim().is_empty() {
-            return PathBuf::from(path);
+    resolve_asset_root(
+        std::env::var("CHAOSTRACER_ASSETS").ok().as_deref(),
+        option_env!("CHAOS_NIX_ASSETS"),
+    )
+}
+
+/// `$CHAOSTRACER_ASSETS`, then the packaged directory baked in at build time,
+/// then `./assets` for source checkouts. The working directory comes last so
+/// an unrelated `assets/` folder cannot shadow an installed copy.
+fn resolve_asset_root(env: Option<&str>, installed: Option<&str>) -> PathBuf {
+    if let Some(path) = env.filter(|p| !p.trim().is_empty()) {
+        return PathBuf::from(path);
+    }
+    if let Some(path) = installed.map(PathBuf::from).filter(|p| p.is_dir()) {
+        return path;
+    }
+    PathBuf::from("assets")
+}
+
+type SpriteKey = (String, Mood, Frame);
+
+/// State of one sprite lookup.
+#[derive(Clone)]
+pub enum Sprite {
+    Ready(egui::TextureHandle),
+    /// The PNG is being decoded on a background thread.
+    Loading,
+    Missing,
+}
+
+impl Sprite {
+    pub fn texture(self) -> Option<egui::TextureHandle> {
+        match self {
+            Sprite::Ready(t) => Some(t),
+            Sprite::Loading | Sprite::Missing => None,
         }
     }
-    let local = PathBuf::from("assets");
-    if local.is_dir() {
-        return local;
-    }
-    if let Some(path) = option_env!("CHAOS_NIX_ASSETS") {
-        let path = PathBuf::from(path);
-        if path.is_dir() {
-            return path;
-        }
-    }
-    local
+}
+
+/// What the mascot panel draws this frame. A placeholder belongs on screen only
+/// when `top` is `None` and `loading` is false.
+pub struct Body {
+    /// Previous sprite, kept opaque underneath during a crossfade.
+    pub under: Option<egui::TextureHandle>,
+    pub top: Option<egui::TextureHandle>,
+    pub loading: bool,
 }
 
 pub struct Sprites {
     roots: Vec<PathBuf>,
     mascot: String,
-    cache: HashMap<(String, Mood, Frame), Option<egui::TextureHandle>>,
-    resolved: HashMap<(Mood, Frame), Option<egui::TextureHandle>>,
+    cache: HashMap<SpriteKey, Sprite>,
+    tx: Sender<(SpriteKey, Option<egui::ColorImage>)>,
+    rx: Receiver<(SpriteKey, Option<egui::ColorImage>)>,
+    /// Last body sprite shown at full opacity.
+    shown: Option<egui::TextureHandle>,
 }
 
 fn mascot_override_root() -> Option<PathBuf> {
@@ -121,6 +155,27 @@ fn mascot_override_root() -> Option<PathBuf> {
         .ok()?
         .parent()
         .map(|dir| dir.join("mascots"))
+}
+
+/// Decodes the first readable candidate.
+fn decode_first(paths: &[PathBuf]) -> Option<egui::ColorImage> {
+    paths.iter().find_map(|path| {
+        let rgba = image::open(path).ok()?.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        Some(egui::ColorImage::from_rgba_unmultiplied(
+            [w as usize, h as usize],
+            rgba.as_raw(),
+        ))
+    })
+}
+
+fn sprite_file(mood: Mood, frame: Frame) -> String {
+    let suffix = match frame {
+        Frame::Normal => "",
+        Frame::Blink => "_blink",
+        Frame::Talk => "_talk",
+    };
+    format!("{}{}.png", mood.key(), suffix)
 }
 
 impl Sprites {
@@ -134,20 +189,29 @@ impl Sprites {
     }
 
     fn with_roots(roots: Vec<PathBuf>, mascot: &str) -> Self {
+        let (tx, rx) = channel();
         Self {
             roots,
             mascot: mascot.to_string(),
             cache: HashMap::new(),
-            resolved: HashMap::new(),
+            tx,
+            rx,
+            shown: None,
         }
     }
 
+    /// Switches packs and frees every other pack except the fallback one.
     pub fn set_mascot(&mut self, mascot: &str) {
+        if self.mascot == mascot {
+            return;
+        }
         self.mascot = mascot.to_string();
-        self.resolved.clear();
+        self.shown = None;
+        self.cache
+            .retain(|(pack, _, _), _| pack == mascot || pack == crate::mascot::MASCOT_DEFAULT);
     }
 
-    fn candidates(&self, mood: Mood, frame: Frame) -> Vec<(String, Mood, Frame)> {
+    fn candidates(&self, mood: Mood, frame: Frame) -> Vec<SpriteKey> {
         let mut out = vec![(self.mascot.clone(), mood, frame)];
         if frame == Frame::Normal {
             out.push((self.mascot.clone(), Mood::Idle, Frame::Normal));
@@ -162,64 +226,99 @@ impl Sprites {
         out
     }
 
-    fn load(
-        &mut self,
-        ctx: &egui::Context,
-        pack: &str,
-        mood: Mood,
-        frame: Frame,
-    ) -> Option<egui::TextureHandle> {
-        let key = (pack.to_string(), mood, frame);
-        if let Some(v) = self.cache.get(&key) {
-            return v.clone();
-        }
-        let suffix = match frame {
-            Frame::Normal => "",
-            Frame::Blink => "_blink",
-            Frame::Talk => "_talk",
-        };
-        let mut tex = None;
-        for root in &self.roots.clone() {
-            let path = root
-                .join(pack)
-                .join(format!("{}{}.png", mood.key(), suffix));
-            if let Ok(img) = image::open(&path) {
-                let rgba = img.to_rgba8();
-                let (w, h) = rgba.dimensions();
-                let image = egui::ColorImage::from_rgba_unmultiplied(
-                    [w as usize, h as usize],
-                    rgba.as_raw(),
-                );
-                tex = Some(ctx.load_texture(
-                    format!("mascot-{pack}-{}{}", mood.key(), suffix),
+    /// Uploads images the decode threads have finished.
+    fn collect(&mut self, ctx: &egui::Context) {
+        while let Ok((key, image)) = self.rx.try_recv() {
+            // The pack may have been evicted while this was decoding.
+            if !matches!(self.cache.get(&key), Some(Sprite::Loading)) {
+                continue;
+            }
+            let slot = match image {
+                Some(image) => Sprite::Ready(ctx.load_texture(
+                    format!("mascot-{}-{}", key.0, sprite_file(key.1, key.2)),
                     image,
                     egui::TextureOptions::LINEAR,
-                ));
-                break;
-            }
+                )),
+                None => Sprite::Missing,
+            };
+            self.cache.insert(key, slot);
         }
-        self.cache.insert(key, tex.clone());
-        tex
     }
 
-    pub fn get_frame(
-        &mut self,
-        ctx: &egui::Context,
-        mood: Mood,
-        frame: Frame,
-    ) -> Option<egui::TextureHandle> {
-        if let Some(v) = self.resolved.get(&(mood, frame)) {
-            return v.clone();
+    fn load(&mut self, ctx: &egui::Context, key: SpriteKey) -> Sprite {
+        if let Some(slot) = self.cache.get(&key) {
+            return slot.clone();
         }
-        let mut tex = None;
-        for (pack, m, f) in self.candidates(mood, frame) {
-            tex = self.load(ctx, &pack, m, f);
-            if tex.is_some() {
-                break;
+        let file = sprite_file(key.1, key.2);
+        // Checking existence is cheap, so absent optional art resolves at once.
+        let paths: Vec<PathBuf> = self
+            .roots
+            .iter()
+            .map(|root| root.join(&key.0).join(&file))
+            .filter(|path| path.is_file())
+            .collect();
+        let slot = if paths.is_empty() {
+            Sprite::Missing
+        } else {
+            let (tx, ctx, job) = (self.tx.clone(), ctx.clone(), key.clone());
+            let spawned = std::thread::Builder::new()
+                .name("sprite-decode".into())
+                .spawn(move || {
+                    let image = decode_first(&paths);
+                    // Never wake an unfocused window (see `tick_animation`).
+                    if tx.send((job, image)).is_ok() && ctx.input(|i| i.focused) {
+                        ctx.request_repaint();
+                    }
+                });
+            match spawned {
+                Ok(_) => Sprite::Loading,
+                Err(e) => {
+                    tracing::warn!("could not start sprite decode thread: {e}");
+                    Sprite::Missing
+                }
+            }
+        };
+        self.cache.insert(key, slot.clone());
+        slot
+    }
+
+    pub fn get_frame(&mut self, ctx: &egui::Context, mood: Mood, frame: Frame) -> Sprite {
+        self.collect(ctx);
+        for key in self.candidates(mood, frame) {
+            match self.load(ctx, key) {
+                Sprite::Missing => continue,
+                found => return found,
             }
         }
-        self.resolved.insert((mood, frame), tex.clone());
-        tex
+        Sprite::Missing
+    }
+
+    /// Body sprite for `mood`. While it is still decoding the previous one stays
+    /// up and the crossfade is held, so mood changes never blink to a placeholder.
+    pub fn body(&mut self, ctx: &egui::Context, mood: Mood, anim: &mut MascotAnim) -> Body {
+        let sprite = self.get_frame(ctx, mood, Frame::Normal);
+        if matches!(sprite, Sprite::Loading) {
+            if self.shown.is_some() {
+                anim.hold_fade();
+            }
+            return Body {
+                under: None,
+                top: self.shown.clone(),
+                loading: true,
+            };
+        }
+        let top = sprite.texture();
+        let under = if anim.crossfade() < 1.0 {
+            self.shown.clone()
+        } else {
+            self.shown = top.clone();
+            None
+        };
+        Body {
+            under,
+            top,
+            loading: false,
+        }
     }
 }
 
@@ -246,7 +345,6 @@ pub struct App {
     pub dialogue: DialoguePicker,
     pub dialogues_path: PathBuf,
     pub mood: Mood,
-    pub prev_mood: Option<Mood>,
     pub forced_mood: Option<Mood>,
     pub anim: MascotAnim,
     pub bubble: Option<BubbleState>,
@@ -310,7 +408,6 @@ impl App {
             dialogue,
             dialogues_path,
             mood: Mood::Idle,
-            prev_mood: None,
             forced_mood: None,
             anim: MascotAnim::default(),
             bubble: None,
@@ -751,7 +848,6 @@ impl App {
             .unwrap_or_else(|| mascot::mood_for(self.today_score, hour, has_entries, new_record));
         let changed = mood != self.mood;
         if changed {
-            self.prev_mood = Some(self.mood);
             self.anim.set_mood(mood);
             if mood == Mood::Ecstatic {
                 self.confetti_pending = true;
@@ -1301,6 +1397,186 @@ mod tests {
         assert!(app.stats_cache.is_none());
     }
 
+    fn wait_sprite(sprites: &mut Sprites, ctx: &egui::Context, mood: Mood, frame: Frame) -> Sprite {
+        let start = Instant::now();
+        loop {
+            match sprites.get_frame(ctx, mood, frame) {
+                Sprite::Loading => {
+                    assert!(start.elapsed() < Duration::from_secs(10), "decode hung");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                done => return done,
+            }
+        }
+    }
+
+    fn sprite_dir(name: &str, files: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ct-sprites-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for file in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255]))
+                .save(path)
+                .unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn asset_root_order_is_env_installed_then_local() {
+        let installed = sprite_dir("installed", &["keep.png"]);
+        let installed_str = installed.to_str().unwrap();
+        assert_eq!(
+            resolve_asset_root(Some("/custom"), Some(installed_str)),
+            PathBuf::from("/custom")
+        );
+        assert_eq!(
+            resolve_asset_root(Some("  "), Some(installed_str)),
+            installed
+        );
+        // `cargo test` runs in the crate root, where ./assets exists.
+        assert_eq!(resolve_asset_root(None, Some(installed_str)), installed);
+        assert_eq!(
+            resolve_asset_root(None, Some("/nonexistent-chaostracer")),
+            PathBuf::from("assets")
+        );
+        assert_eq!(resolve_asset_root(None, None), PathBuf::from("assets"));
+        let _ = std::fs::remove_dir_all(&installed);
+    }
+
+    #[test]
+    fn pack_switch_evicts_all_but_current_and_fallback() {
+        let dir = sprite_dir(
+            "evict",
+            &["nova/happy.png", "akane/happy.png", "aoi/happy.png"],
+        );
+        let ctx = egui::Context::default();
+        let mut sprites = Sprites::with_roots(vec![dir.clone()], "nova");
+        for pack in ["nova", "akane", "aoi"] {
+            sprites.set_mascot(pack);
+            wait_sprite(&mut sprites, &ctx, Mood::Happy, Frame::Normal);
+        }
+        let packs = |s: &Sprites| {
+            let mut p: Vec<String> = s.cache.keys().map(|k| k.0.clone()).collect();
+            p.sort();
+            p.dedup();
+            p
+        };
+        assert_eq!(packs(&sprites), ["aoi", "nova"]);
+        sprites.set_mascot("akane");
+        assert_eq!(packs(&sprites), ["nova"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evicted_decode_results_are_dropped() {
+        let dir = sprite_dir("late", &["akane/happy.png"]);
+        let ctx = egui::Context::default();
+        let mut sprites = Sprites::with_roots(vec![dir.clone()], "akane");
+        assert!(matches!(
+            sprites.get_frame(&ctx, Mood::Happy, Frame::Normal),
+            Sprite::Loading
+        ));
+        sprites.set_mascot("aoi");
+        // Wait for the worker, then hand its result back for collection.
+        let late = sprites.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        sprites.tx.send(late).unwrap();
+        sprites.collect(&ctx);
+        assert!(sprites.cache.keys().all(|k| k.0 != "akane"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_art_falls_back_to_idle() {
+        let dir = sprite_dir("corrupt", &["nova/idle.png"]);
+        std::fs::write(dir.join("nova/happy.png"), "not a png").unwrap();
+        let ctx = egui::Context::default();
+        let mut sprites = Sprites::with_roots(vec![dir.clone()], "nova");
+        let sprite = wait_sprite(&mut sprites, &ctx, Mood::Happy, Frame::Normal);
+        assert!(matches!(sprite, Sprite::Ready(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mood_change_keeps_previous_sprite_until_the_next_is_ready() {
+        let dir = sprite_dir("hold", &["nova/happy.png", "nova/angry.png"]);
+        let ctx = egui::Context::default();
+        let mut sprites = Sprites::with_roots(vec![dir.clone()], "nova");
+        let mut anim = MascotAnim::default();
+
+        // First load: nothing to hold, and no placeholder either.
+        let body = sprites.body(&ctx, Mood::Happy, &mut anim);
+        assert!(body.loading && body.top.is_none());
+        assert_eq!(anim.crossfade(), 1.0);
+        wait_sprite(&mut sprites, &ctx, Mood::Happy, Frame::Normal);
+        let happy = sprites.body(&ctx, Mood::Happy, &mut anim).top.unwrap();
+
+        anim.set_mood(Mood::Angry);
+        anim.tick(0.1);
+        let body = sprites.body(&ctx, Mood::Angry, &mut anim);
+        assert!(body.loading);
+        assert_eq!(body.top.unwrap().id(), happy.id());
+        assert_eq!(anim.crossfade(), 0.0, "fade waits for the art");
+
+        wait_sprite(&mut sprites, &ctx, Mood::Angry, Frame::Normal);
+        let body = sprites.body(&ctx, Mood::Angry, &mut anim);
+        assert!(!body.loading);
+        assert_eq!(body.under.unwrap().id(), happy.id());
+        assert_ne!(body.top.unwrap().id(), happy.id());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_import_backs_up_the_data_it_removes() {
+        let mut app = test_app("replace-backup");
+        let dir = exp_dir("replace-backup");
+        app.db_path = dir.join("data/db.sqlite");
+        let empty = exp_file(&app, &dir, "empty.json");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Keep me").unwrap();
+        app.db.insert_entry(app.today(), title, 3.0, None).unwrap();
+        let file = crate::export::load(&empty).unwrap();
+        let backups = || match std::fs::read_dir(dir.join("data")) {
+            Ok(it) => it.map(|e| e.unwrap().path()).collect(),
+            Err(_) => Vec::new(),
+        };
+
+        let mode = crate::db::ImportMode::Merge;
+        let run = crate::export::dry_run(&app.db, &app.config, &file, mode).unwrap();
+        crate::export::apply(&mut app, &file, &run).unwrap();
+        assert!(backups().is_empty(), "merge deletes nothing");
+
+        let mode = crate::db::ImportMode::Replace;
+        let run = crate::export::dry_run(&app.db, &app.config, &file, mode).unwrap();
+        crate::export::apply(&mut app, &file, &run).unwrap();
+        assert_eq!(app.db.entry_count().unwrap(), 0);
+        let found = backups();
+        assert_eq!(found.len(), 1);
+        let saved = crate::export::load(&found[0]).unwrap();
+        assert_eq!(saved.entries.len(), 1);
+        assert_eq!(saved.entries[0].title_name, "Keep me");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_import_aborts_when_the_backup_fails() {
+        let mut app = test_app("replace-nobackup");
+        let dir = exp_dir("replace-nobackup");
+        let empty = exp_file(&app, &dir, "empty.json");
+        let cat = app.db.categories().unwrap()[0].id;
+        let title = app.db.ensure_title(cat, "Survivor").unwrap();
+        app.db.insert_entry(app.today(), title, 3.0, None).unwrap();
+        // A file where the data directory should be makes the backup fail.
+        app.db_path = empty.join("db.sqlite");
+        let file = crate::export::load(&empty).unwrap();
+        let mode = crate::db::ImportMode::Replace;
+        let run = crate::export::dry_run(&app.db, &app.config, &file, mode).unwrap();
+        assert!(crate::export::apply(&mut app, &file, &run).is_err());
+        assert_eq!(app.db.entry_count().unwrap(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn optional_frames_load_lazily_and_miss_gracefully() {
         let dir = std::env::temp_dir().join(format!("ct-frames-{}", std::process::id()));
@@ -1311,11 +1587,17 @@ mod tests {
             .unwrap();
         let ctx = egui::Context::default();
         let mut sprites = Sprites::with_roots(vec![dir.clone()], "nova");
-        assert!(sprites.get_frame(&ctx, Mood::Happy, Frame::Blink).is_some());
-        assert!(sprites.get_frame(&ctx, Mood::Happy, Frame::Talk).is_none());
-        assert!(sprites
-            .get_frame(&ctx, Mood::Happy, Frame::Normal)
-            .is_none());
+        let blink = wait_sprite(&mut sprites, &ctx, Mood::Happy, Frame::Blink);
+        assert!(matches!(blink, Sprite::Ready(_)));
+        // Absent art resolves without a trip through a decode thread.
+        assert!(matches!(
+            sprites.get_frame(&ctx, Mood::Happy, Frame::Talk),
+            Sprite::Missing
+        ));
+        assert!(matches!(
+            sprites.get_frame(&ctx, Mood::Happy, Frame::Normal),
+            Sprite::Missing
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -289,8 +289,6 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
     let pal = app.palette;
     let mood = app.mood;
     let forced = app.forced_mood;
-    let prev_mood = app.prev_mood;
-    let fade = app.anim.crossfade();
     let bob = app.anim.bob();
     let shake = app.anim.shake_offset();
     let (sx, sy) = app.anim.scale();
@@ -301,14 +299,20 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
         }
     }
     let typing = bubble.as_ref().is_some_and(|b| !b.skipped);
-    let talk_tex = app.sprites.get_frame(ui.ctx(), mood, Frame::Talk);
-    let blink_tex = app.sprites.get_frame(ui.ctx(), mood, Frame::Blink);
+    let talk_tex = app.sprites.get_frame(ui.ctx(), mood, Frame::Talk).texture();
+    let blink_tex = app
+        .sprites
+        .get_frame(ui.ctx(), mood, Frame::Blink)
+        .texture();
     let frame = crate::mascot::select_frame(talk_tex.is_some(), typing, app.anim.time);
+    let body = app.sprites.body(ui.ctx(), mood, &mut app.anim);
+    let loading = body.loading;
     let tex = match frame {
-        Frame::Talk => talk_tex,
-        _ => app.sprites.get_frame(ui.ctx(), mood, Frame::Normal),
+        Frame::Talk if !loading => talk_tex,
+        _ => body.top,
     };
-    let prev_tex = prev_mood.and_then(|m| app.sprites.get_frame(ui.ctx(), m, Frame::Normal));
+    let prev_tex = body.under;
+    let fade = app.anim.crossfade();
     // With blink art the eyelids are an overlay; without it, a barely visible squash.
     let blink_amount = app.anim.blink_amount();
     let blink = if blink_tex.is_some() {
@@ -386,13 +390,13 @@ pub fn mascot_panel(app: &mut App, ui: &mut Ui, compact: bool) {
             if let Some(t) = tex.as_ref() {
                 let alpha = if fading && has_prev { fade } else { 1.0 };
                 put_sprite(ui, sprite_rect, t, (alpha * 255.0) as u8);
-                if !fading && blink_amount > 0.0 {
+                if !fading && !loading && blink_amount > 0.0 {
                     if let Some(bt) = blink_tex.as_ref() {
                         let a = (blink_amount.clamp(0.0, 1.0) * 255.0) as u8;
                         put_sprite(ui, sprite_rect, bt, a);
                     }
                 }
-            } else {
+            } else if !loading {
                 let c = theme::hex(match mood {
                     Mood::Sleepy => "#8A8FB5",
                     Mood::Angry => "#F87171",

@@ -1,5 +1,7 @@
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{bail, Context, Result};
 use chrono::{Local, NaiveDate};
@@ -77,6 +79,48 @@ pub fn csv_path_for(path: &Path) -> PathBuf {
     path.with_extension("csv")
 }
 
+/// Replaces `path` in one step: readers see the old file or the new one, never
+/// a partial write. Follows symlinks and keeps the permissions of an existing file.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("create export directory {}", dir.display()))?;
+    let tmp = dir.join(format!(
+        ".chaostracer-{}-{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .with_context(|| format!("write {}", tmp.display()))?;
+    let written = (|| -> std::io::Result<()> {
+        if let Ok(meta) = std::fs::metadata(&target) {
+            if meta.is_file() {
+                file.set_permissions(meta.permissions())?;
+            }
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &target)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("write {}", path.display()));
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(dir) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
 fn build_file(db: &Db, config: &crate::config::Config) -> Result<ExportFile> {
     let categories = db
         .categories()?
@@ -125,12 +169,8 @@ fn build_file(db: &Db, config: &crate::config::Config) -> Result<ExportFile> {
 
 pub fn write_json(db: &Db, config: &crate::config::Config, path: &Path) -> Result<usize> {
     let file = build_file(db, config)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create export directory {}", parent.display()))?;
-    }
     let text = serde_json::to_string_pretty(&file).context("serialize export")?;
-    std::fs::write(path, text).with_context(|| format!("write {}", path.display()))?;
+    write_atomic(path, text.as_bytes())?;
     Ok(file.entries.len())
 }
 
@@ -169,11 +209,7 @@ pub fn write_csv(db: &Db, path: &Path) -> Result<usize> {
             csv_cell(row.note.as_deref().unwrap_or(""))
         ));
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create export directory {}", parent.display()))?;
-    }
-    std::fs::write(path, text).with_context(|| format!("write {}", path.display()))?;
+    write_atomic(path, text.as_bytes())?;
     Ok(rows.len())
 }
 
@@ -435,7 +471,13 @@ fn after_change(app: &mut App) {
     app.recompute_mood(false);
 }
 
+/// Applies an import. Replace mode writes a backup first and changes nothing if
+/// that fails.
 pub fn apply(app: &mut App, file: &ExportFile, run: &DryRun) -> Result<ImportCounts> {
+    let backup = match run.mode {
+        ImportMode::Replace => Some(write_backup(app).context("backup before replace")?),
+        ImportMode::Merge => None,
+    };
     let counts = app.db.apply_import(&payload(file), run.mode)?;
     if run.mode == ImportMode::Replace {
         app.config.daily_target_hours = file.daily_target_hours;
@@ -444,6 +486,9 @@ pub fn apply(app: &mut App, file: &ExportFile, run: &DryRun) -> Result<ImportCou
         app.save_config();
     }
     after_change(app);
+    if let Some(backup) = backup {
+        app.push_toast(format!("Backup at {}", backup.display()));
+    }
     Ok(counts)
 }
 
@@ -454,11 +499,43 @@ pub fn backup_path(dir: &Path, now: chrono::DateTime<Local>) -> PathBuf {
     ))
 }
 
-pub fn reset_with_backup(app: &mut App) -> Result<PathBuf> {
+/// Claims an unused backup name, so two backups made within the same second
+/// never overwrite each other.
+fn reserve_backup(dir: &Path, now: chrono::DateTime<Local>) -> Result<PathBuf> {
+    let first = backup_path(dir, now);
+    let stem = first.with_extension("");
+    for n in 0..1000 {
+        let path = if n == 0 {
+            first.clone()
+        } else {
+            PathBuf::from(format!("{}-{n}.json", stem.display()))
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("create {}", path.display())),
+        }
+    }
+    bail!("no free backup name in {}", dir.display())
+}
+
+fn write_backup(app: &App) -> Result<PathBuf> {
     let dir = app_data_dir(app);
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    let backup = backup_path(&dir, Local::now());
-    write_json(&app.db, &app.config, &backup)?;
+    let backup = reserve_backup(&dir, Local::now())?;
+    if let Err(e) = write_json(&app.db, &app.config, &backup) {
+        let _ = std::fs::remove_file(&backup);
+        return Err(e);
+    }
+    Ok(backup)
+}
+
+pub fn reset_with_backup(app: &mut App) -> Result<PathBuf> {
+    let backup = write_backup(app)?;
     app.db.reset_all()?;
     after_change(app);
     app.push_toast(format!("Backup at {}", backup.display()));
@@ -494,5 +571,73 @@ mod tests {
             assert_eq!(csv_cell(&format!("{prefix}cmd")), format!("'{prefix}cmd"));
         }
         assert_eq!(csv_cell("=a,b"), "\"'=a,b\"");
+    }
+
+    fn tmp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ct-write-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn atomic_write_replaces_without_leftovers() {
+        let dir = tmp_dir("replace");
+        let path = dir.join("sub/out.json");
+        write_atomic(&path, b"first, longer").unwrap();
+        write_atomic(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        assert_eq!(names(&dir.join("sub")), ["out.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_failure_cleans_up() {
+        let dir = tmp_dir("fail");
+        let path = dir.join("taken");
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_atomic(&path, b"data").is_err());
+        assert!(path.is_dir());
+        assert_eq!(names(&dir), ["taken"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_keeps_symlinks_and_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp_dir("link");
+        let real = dir.join("real.csv");
+        let link = dir.join("link.csv");
+        std::fs::write(&real, "old").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_atomic(&link, b"new").unwrap();
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+        let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backups_in_the_same_second_get_distinct_names() {
+        let dir = tmp_dir("reserve");
+        let now = Local::now();
+        let first = reserve_backup(&dir, now).unwrap();
+        let second = reserve_backup(&dir, now).unwrap();
+        assert_eq!(first, backup_path(&dir, now));
+        assert_ne!(first, second);
+        assert_eq!(names(&dir).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

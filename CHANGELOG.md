@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.2 — 2026-12-26
+
+### Added
+
+- A license file for the mascot art (`assets/mascot/LICENSE`), installed by the
+  Nix package and declared in its metadata.
+- Release workflows fail if the tag is not `v` plus the `Cargo.toml` version.
+- README: Cachix and pacman install steps, how the score works, a screenshot.
+
+### Changed
+
+- Mascot images are decoded on a background thread. The previous sprite stays on
+  screen until the next one is ready.
+- A Replace import now writes a timestamped backup first, and does nothing if
+  the backup fails.
+- Backups never overwrite an existing backup.
+
+### Fixed
+
+- An `assets/` folder in the working directory no longer overrides the installed
+  assets.
+- Switching mascot packs frees the old pack's textures (the fallback pack stays).
+- JSON and CSV exports, including backups, are written atomically.
+
 ## 0.2.1 — 2026-12-21
 
 ### Fixed

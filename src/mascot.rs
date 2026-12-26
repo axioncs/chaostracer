@@ -325,6 +325,13 @@ impl MascotAnim {
         true
     }
 
+    /// Restarts a pending crossfade while the incoming sprite is still loading.
+    pub fn hold_fade(&mut self) {
+        if !self.reduce_motion {
+            self.fade = 0.0;
+        }
+    }
+
     pub fn new_record(&mut self) {
         self.squash = 0.0;
         self.start_blink(false);
